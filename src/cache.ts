@@ -17,7 +17,7 @@ import {
 } from './events.ts'
 import { requireNonEmpty } from './keys.ts'
 import { isCooldownMarker, RedisLock, type AcquireOutcome, type RedisWriteEntry } from './lock.ts'
-import { NOT_DECODED, toMemoryEntry, type MemoryWrite, type ReadGuard } from './memory.ts'
+import { payloadMemoryEntry, type MemoryWrite, type ReadGuard } from './memory.ts'
 import {
   requireNonNegative,
   requirePositive,
@@ -249,7 +249,10 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     const entry = decodeEntry(buf, header, accept, codec)
     if (entry?.fresh && guard) {
       const { envelope, payload, now } = entry
-      const memoryEntry = toMemoryEntry(valueMode, envelope.timing, payload, codec, envelope.value)
+      const memoryEntry =
+        valueMode === 'isolated'
+          ? payloadMemoryEntry(envelope.timing, payload, codec, true)
+          : envelope
       this.client.memory.populate(guard, memoryEntry, now)
     }
     return entry
@@ -579,7 +582,16 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     const first = codec.decode(payload)
     if (valueMode === 'decoded') return () => first
     let taken = false
-    return () => (taken ? codec.decode(payload) : ((taken = true), first))
+    return () => {
+      if (taken) return codec.decode(payload)
+      taken = true
+      return first
+    }
+  }
+
+  private roundTrip(value: T): T {
+    const { valueMode, codec } = this.options
+    return valueMode === 'original' ? value : codec.decode(codec.encode(value))
   }
 
   private serveStaleAfterError(
@@ -602,7 +614,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     startedAt: number,
   ): PreparedCommit<T> {
     if (result instanceof SwrNoCache) {
-      return { kind: 'no-cache', value: this.deliverable(result.value)() }
+      return { kind: 'no-cache', value: this.roundTrip(result.value) }
     }
 
     const isBatch = result instanceof SwrWriteBatch
@@ -618,9 +630,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     const primary = prepare({ key: req.key, value, lifetime, codec })
     const entries: [PreparedWrite, ...PreparedWrite[]] = [
       primary,
-      ...(batch?.secondary ?? []).map((write) =>
-        prepare(resolveSecondary(write, lifetime, codec as SwrCodec<unknown>)),
-      ),
+      ...(batch?.secondary ?? []).map((write) => prepare(resolveSecondary(write, lifetime, codec))),
     ]
 
     return { kind: 'write', value: primary.value, entries, durationMs: Date.now() - startedAt }
@@ -689,10 +699,13 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     const decodes = valueMode !== 'original'
     // Decoding here also makes `set` throw on a codec that can't read its own output.
     const delivered = decodes && !deferDecode ? codec.decode(payload) : value
-    const memoryValue = decodes && deferDecode ? NOT_DECODED : delivered
-    const entry = useMemory
-      ? toMemoryEntry(valueMode, timing, payload, codec, memoryValue)
-      : undefined
+    const isolated = valueMode === 'isolated'
+    const keepsPayload = isolated || (decodes && deferDecode)
+    const entry = !useMemory
+      ? undefined
+      : keepsPayload
+        ? payloadMemoryEntry(timing, payload, codec, isolated)
+        : { value: delivered, timing }
     return { key, dataKey, timing, buffer, ttlMs, value: delivered, entry }
   }
 
@@ -751,7 +764,7 @@ function decodeEntry<T>(buf: Buffer, header: EnvelopeHeader, accept: Accept, cod
 function resolveSecondary(
   write: SwrCacheWrite,
   primary: Lifetime,
-  primaryCodec: SwrCodec<unknown>,
+  primaryCodec: SwrCodec<any>,
 ): ResolvedWrite<unknown> {
   return {
     key: write.key,

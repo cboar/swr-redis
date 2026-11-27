@@ -1,6 +1,6 @@
 import type { Envelope } from './envelope.ts'
 import type { ResolvedMemory } from './options.ts'
-import type { SwrCodec, SwrEntryTiming, SwrValueMode } from './types.ts'
+import type { SwrCodec, SwrEntryTiming } from './types.ts'
 
 export interface ReadGuard {
   key: string
@@ -9,14 +9,14 @@ export interface ReadGuard {
 
 // Caches sharing the memory can differ in codec and value mode, so a payload entry carries its
 // own codec. Isolated entries decode on every hit; others decode once on the first hit.
-export type MemoryEntry =
-  | Envelope<unknown>
-  | {
-      readonly timing: SwrEntryTiming
-      readonly payload: Uint8Array
-      readonly codec: Pick<SwrCodec<unknown>, 'decode'>
-      readonly isolated: boolean
-    }
+export interface PayloadEntry {
+  readonly timing: SwrEntryTiming
+  readonly payload: Uint8Array
+  readonly codec: Pick<SwrCodec<unknown>, 'decode'>
+  readonly isolated: boolean
+}
+
+export type MemoryEntry = Envelope<unknown> | PayloadEntry
 
 // Without entry, settling only evicts the key.
 export interface MemoryWrite {
@@ -32,7 +32,7 @@ export interface MemoryStore {
   get<T>(key: string, now: number): Envelope<T> | undefined
   beginRead(key: string): ReadGuard
   endRead(guard: ReadGuard | undefined): void
-  populate(guard: ReadGuard | undefined, entry: MemoryEntry, now: number): void
+  populate(guard: ReadGuard, entry: MemoryEntry, now: number): void
   beginWrite(writes: readonly MemoryWrite[]): PendingWrites
   settle(pending: PendingWrites, outcome: SettleOutcome): void
 }
@@ -93,8 +93,8 @@ export class LruMemory implements MemoryStore {
     if (guard) this.versions.release(guard.key)
   }
 
-  populate(guard: ReadGuard | undefined, entry: MemoryEntry, now: number) {
-    if (!guard || now - entry.timing.cachedAtMs >= this.maxTtlMs) return
+  populate(guard: ReadGuard, entry: MemoryEntry, now: number) {
+    if (now - entry.timing.cachedAtMs >= this.maxTtlMs) return
     // A write settled during the read, possibly re-entered from decode (such as a JSON reviver).
     if (this.versions.current(guard.key) !== guard.version) return
     this.store(guard.key, entry)
@@ -127,18 +127,13 @@ export class LruMemory implements MemoryStore {
   }
 }
 
-export const NOT_DECODED = Symbol('not decoded')
-
-// `value` is the value delivered with this write or read, or NOT_DECODED to decode on first hit.
-export function toMemoryEntry(
-  valueMode: SwrValueMode,
+export function payloadMemoryEntry(
   timing: SwrEntryTiming,
   payload: Uint8Array,
   codec: Pick<SwrCodec<unknown>, 'decode'>,
-  value: unknown,
-): MemoryEntry {
-  if (valueMode !== 'isolated' && value !== NOT_DECODED) return { value, timing }
-  return { timing, payload: ownBytes(payload), codec, isolated: valueMode === 'isolated' }
+  isolated: boolean,
+): PayloadEntry {
+  return { timing, payload: ownBytes(payload), codec, isolated }
 }
 
 // Copies a view that would pin a much larger buffer (a codec slab, Node's Buffer pool, or a Redis

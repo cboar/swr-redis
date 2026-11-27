@@ -30,9 +30,9 @@ export interface BsonCodecOptions {
 export function bsonCodec({ BSON, from, deserialize }: BsonCodecOptions): SwrCodec<any> {
   const options: BsonTypeOptions = {}
   for (const key of TYPE_OPTIONS) {
-    if (from?.bsonOptions[key] !== undefined) options[key] = from.bsonOptions[key]
+    const value = deserialize?.[key] ?? from?.bsonOptions[key]
+    if (value !== undefined) options[key] = value
   }
-  Object.assign(options, deserialize)
   return {
     encode: (value) => BSON.serialize({ v: value }), // BSON's top level must be a document
     decode: (bytes) => BSON.deserialize(bytes, options).v,
