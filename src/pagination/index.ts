@@ -176,7 +176,6 @@ export function createSwrPaginatedCache<TItem = unknown, Context = void>(
           secondary.push({
             key: keyFn({ context, pageIndex: nextPageIndex, pageSize }),
             value: buildPage(docs, offset, nextPageIndex, pageSize, totalDocs),
-            codec: cacheOptions.codec,
           })
         }
         return new SwrWriteBatch({ primary, secondary })

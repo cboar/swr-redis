@@ -27,5 +27,6 @@ export type {
   SwrTtlInput,
   SwrTtlOption,
   SwrUnwrapFetchResult,
+  SwrValueMode,
   SwrWriteBatchInput,
 } from './types.ts'

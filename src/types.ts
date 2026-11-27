@@ -23,10 +23,27 @@ export type SwrTimeoutPhase = 'wait' | 'fetch'
  */
 export type SwrFailureStrategy = 'availability' | 'protect-source'
 
+/**
+ * Serializes cached values. Both methods are synchronous.
+ * - `encode`: the cache may keep the returned bytes (for example, in memory under `'isolated'`),
+ *   so don't overwrite them later.
+ * - `decode`: may run more than once on the same bytes, and may return values that reference
+ *   them (as v8 `Buffer`s do). It must not modify them. The cache never modifies or reuses them.
+ */
 export interface SwrCodec<T = unknown> {
   encode: (value: T) => Uint8Array
-  decode: (buffer: Uint8Array) => T
+  decode: (bytes: Uint8Array) => T
 }
+
+/**
+ * How values reach callers:
+ * - `'decoded'`: every value has been through the codec, so fetches, memory hits, and Redis hits
+ *   return the same types. Memory hits share one object.
+ * - `'isolated'`: like `'decoded'`, but every caller gets its own decoded copy.
+ * - `'original'`: fetches and memory hits return the fetched object itself. Fastest, but types can
+ *   differ on a Redis hit.
+ */
+export type SwrValueMode = 'decoded' | 'isolated' | 'original'
 
 /**
  * zlib compression settings for Redis payloads:
@@ -49,11 +66,6 @@ export interface SwrMemoryOptions {
   maxEntries?: number
   /** Maximum retention in seconds from the original write, capped by the entry's fresh `ttl`. Default: entry fresh `ttl`. */
   maxTtl?: number
-  /**
-   * Clone values with `structuredClone` on memory read and write.
-   * Does not preserve `Buffer`, `ObjectId`, or custom classes. Default: `false`.
-   */
-  clone?: boolean
 }
 
 export interface SwrTtlInput<T = unknown, Context = void> {
@@ -102,6 +114,8 @@ export interface SwrSharedOptions {
   lockTtl?: number
   /** Base interval in seconds between poll checks while waiting (plus up to 30% jitter). Default: `0.08`. */
   pollInterval?: number
+  /** How values reach callers (see `SwrValueMode`). Default: `'decoded'`. */
+  valueMode?: SwrValueMode
   /** Predicate marking fetch errors that should throw instead of falling back to a stale value (only rejects a caller still waiting for the refresh). */
   isFatal?: (err: unknown) => boolean
 }
@@ -115,8 +129,8 @@ export interface SwrClientOptions extends SwrSharedOptions {
   runtime?: SwrRuntime
   /** Process-local in-memory LRU cache shared across caches on this client (`true` uses default options). Default: `false`. */
   memory?: boolean | SwrMemoryOptions
-  /** Default codec for caches on this client. Default: BSON. */
-  codec?: SwrCodec<unknown>
+  /** Serializer for every cache on this client. Import one from `swr-redis/codecs/*`. */
+  codec: SwrCodec<any>
   /** Telemetry callback for client and cache events. Errors thrown or rejected by this callback are ignored. */
   onEvent?: (event: SwrEvent) => void
   /**
@@ -166,11 +180,8 @@ export interface SwrCacheWrite {
   ttl?: number
   /** Stale window in seconds after `ttl`. Default: the primary entry's resolved stale seconds. */
   stale?: number
-  /**
-   * Codec of the cache that reads `key` when it differs from the client's `codec`.
-   * Defaults to the client's `codec` (not the producing cache's).
-   */
-  codec?: { encode: (value: never) => Uint8Array }
+  /** Codec of the cache that reads `key`. Default: this cache's `codec`. */
+  codec?: SwrCodec<any>
 }
 
 export interface SwrWriteBatchInput<T> {
@@ -203,8 +214,8 @@ export interface SwrCacheOptions<
   memory?: false
   /** Optional low-cardinality label reported as `event.cache`. */
   name?: string
-  /** Codec for this cache. Default: client `codec` (BSON). */
-  codec?: SwrCodec<T>
+  /** Codec for this cache. Default: the client's `codec`. */
+  codec?: SwrCodec<NoInfer<T>>
 }
 
 /** Writer-set deadlines of a cached value, as wall-clock milliseconds. */

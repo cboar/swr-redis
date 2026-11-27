@@ -1,4 +1,3 @@
-import { DEFAULT_CODEC } from './codec.ts'
 import { SwrValidationError } from './errors.ts'
 import { requireNonEmpty } from './keys.ts'
 import type {
@@ -12,6 +11,7 @@ import type {
   SwrSharedOptions,
   SwrStaleOption,
   SwrTtlOption,
+  SwrValueMode,
 } from './types.ts'
 
 export const DEFAULTS = {
@@ -26,7 +26,8 @@ export const DEFAULTS = {
   lockTtl: 3,
   pollInterval: 0.08,
   compression: { level: 1, minBytes: 256 },
-  memory: { maxEntries: 1_000, maxTtl: Infinity, clone: false },
+  valueMode: 'decoded',
+  memory: { maxEntries: 1_000, maxTtl: Infinity },
 } as const
 
 // Node clamps larger timer delays to 1ms.
@@ -36,7 +37,7 @@ export const POLL_JITTER = 0.3
 export interface ResolvedClientOptions {
   readonly prefix: string
   readonly runtime: SwrRuntime
-  readonly codec: SwrCodec<unknown>
+  readonly codec: SwrCodec<any>
   readonly memory?: ResolvedMemory
   readonly failureStrategy: SwrFailureStrategy
   // Kept unmerged so each cache resolves overrides together.
@@ -57,6 +58,7 @@ export interface ResolvedCacheOptions<T, Context> {
   readonly compression: ResolvedCompression
   readonly isFatal?: (err: unknown) => boolean
   readonly codec: SwrCodec<T>
+  readonly valueMode: SwrValueMode
   readonly memoryEnabled: boolean
 }
 
@@ -67,13 +69,7 @@ export type ResolvedCompression = Required<Exclude<SwrCompressionOption, boolean
 export function resolveClientOptions(
   options: Omit<SwrClientOptions, 'redis' | 'onEvent' | 'waitUntil'>,
 ): ResolvedClientOptions {
-  const {
-    prefix = DEFAULTS.prefix,
-    runtime = DEFAULTS.runtime,
-    memory,
-    codec = DEFAULT_CODEC,
-    ...shared
-  } = options
+  const { prefix = DEFAULTS.prefix, runtime = DEFAULTS.runtime, memory, codec, ...shared } = options
   requireNonEmpty(prefix, 'prefix')
   validateFields(shared)
   // A cache may still override these fields, so only check what the client sets.
@@ -114,7 +110,8 @@ export function resolveCacheOptions<T, Context>(
     pollIntervalMs: toMs(cache.pollInterval ?? shared.pollInterval ?? DEFAULTS.pollInterval),
     compression: resolveCompression(cache.compression ?? shared.compression),
     isFatal: cache.isFatal ?? shared.isFatal,
-    codec: cache.codec ?? (client.codec as SwrCodec<T>),
+    codec: cache.codec ?? client.codec,
+    valueMode: cache.valueMode ?? shared.valueMode ?? DEFAULTS.valueMode,
     memoryEnabled: client.memory !== undefined && cache.memory !== false,
   }
 }
@@ -126,13 +123,12 @@ export function resolveStaleWaitMs(staleWait: number) {
 
 export function resolveMemory(option: boolean | SwrMemoryOptions | undefined) {
   if (!option) return undefined
-  const { maxEntries, maxTtl, clone } = option === true ? {} : option
+  const { maxEntries, maxTtl } = option === true ? {} : option
   check(maxEntries, isPositiveSafeInteger, 'memory.maxEntries must be a positive safe integer')
   if (maxTtl !== undefined) requirePositive(maxTtl, 'memory.maxTtl')
   return {
     maxEntries: maxEntries ?? DEFAULTS.memory.maxEntries,
     maxTtlMs: toMs(maxTtl ?? DEFAULTS.memory.maxTtl),
-    clone: clone ?? DEFAULTS.memory.clone,
   }
 }
 

@@ -1,15 +1,27 @@
-import type { Envelope } from './codec.ts'
+import type { Envelope } from './envelope.ts'
 import type { ResolvedMemory } from './options.ts'
+import type { SwrCodec, SwrEntryTiming, SwrValueMode } from './types.ts'
 
 export interface ReadGuard {
   key: string
   version: number
 }
 
-// Without envelope, settling only evicts the key.
+// Caches sharing the memory can differ in codec and value mode, so a payload entry carries its
+// own codec. Isolated entries decode on every hit; others decode once on the first hit.
+export type MemoryEntry =
+  | Envelope<unknown>
+  | {
+      readonly timing: SwrEntryTiming
+      readonly payload: Uint8Array
+      readonly codec: Pick<SwrCodec<unknown>, 'decode'>
+      readonly isolated: boolean
+    }
+
+// Without entry, settling only evicts the key.
 export interface MemoryWrite {
   key: string
-  envelope?: Envelope<unknown>
+  entry?: MemoryEntry
 }
 
 export type PendingWrites = ReadonlyArray<MemoryWrite & { version: number }>
@@ -17,17 +29,15 @@ export type PendingWrites = ReadonlyArray<MemoryWrite & { version: number }>
 type SettleOutcome = 'populate' | 'evict'
 
 export interface MemoryStore {
-  readonly clones: boolean
   get<T>(key: string, now: number): Envelope<T> | undefined
   beginRead(key: string): ReadGuard
   endRead(guard: ReadGuard | undefined): void
-  populate(guard: ReadGuard | undefined, envelope: Envelope<unknown>, now: number): void
+  populate(guard: ReadGuard | undefined, entry: MemoryEntry, now: number): void
   beginWrite(writes: readonly MemoryWrite[]): PendingWrites
   settle(pending: PendingWrites, outcome: SettleOutcome): void
 }
 
 export const disabledMemory: MemoryStore = {
-  clones: false,
   get: () => undefined,
   beginRead: (key) => ({ key, version: 0 }),
   endRead: () => {},
@@ -37,16 +47,14 @@ export const disabledMemory: MemoryStore = {
 }
 
 export class LruMemory implements MemoryStore {
-  readonly clones: boolean
   private readonly maxEntries: number
   private readonly maxTtlMs: number
-  private readonly entries = new Map<string, Envelope<unknown>>()
+  private readonly entries = new Map<string, MemoryEntry>()
   private readonly versions = new KeyVersions()
 
   constructor(options: ResolvedMemory) {
     this.maxEntries = options.maxEntries
     this.maxTtlMs = options.maxTtlMs
-    this.clones = options.clone
   }
 
   get entryCount() {
@@ -65,10 +73,16 @@ export class LruMemory implements MemoryStore {
     const { freshUntilMs, cachedAtMs } = entry.timing
     if (now >= freshUntilMs || now - cachedAtMs >= this.maxTtlMs) return undefined
 
-    this.entries.set(key, entry)
-    return (
-      this.clones ? { value: structuredClone(entry.value), timing: entry.timing } : entry
-    ) as Envelope<T>
+    if (!('payload' in entry)) {
+      this.entries.set(key, entry)
+      return entry as Envelope<T>
+    }
+    // Call through `codec` so class-based codecs keep their `this` binding. A decode error leaves
+    // the entry evicted.
+    const decoded = { value: entry.codec.decode(entry.payload), timing: entry.timing }
+    // A deferred entry drops its bytes once decoded.
+    this.entries.set(key, entry.isolated ? entry : decoded)
+    return decoded as Envelope<T>
   }
 
   beginRead(key: string) {
@@ -79,45 +93,58 @@ export class LruMemory implements MemoryStore {
     if (guard) this.versions.release(guard.key)
   }
 
-  populate(guard: ReadGuard | undefined, envelope: Envelope<unknown>, now: number) {
-    if (!guard || now - envelope.timing.cachedAtMs >= this.maxTtlMs) return
+  populate(guard: ReadGuard | undefined, entry: MemoryEntry, now: number) {
+    if (!guard || now - entry.timing.cachedAtMs >= this.maxTtlMs) return
+    // A write settled during the read, possibly re-entered from decode (such as a JSON reviver).
     if (this.versions.current(guard.key) !== guard.version) return
-    if (!this.clones) {
-      this.store(guard.key, envelope)
-      return
-    }
-    const value = structuredClone(envelope.value)
-    // structuredClone runs getters; a re-entrant set() or invalidate() that throws synchronously
-    // still settles its version, so re-check before storing.
-    if (this.versions.current(guard.key) !== guard.version) return
-    this.store(guard.key, { value, timing: envelope.timing })
+    this.store(guard.key, entry)
   }
 
   beginWrite(writes: readonly MemoryWrite[]): PendingWrites {
-    return writes.map(({ key, envelope }) => ({
+    return writes.map(({ key, entry }) => ({
       key,
-      envelope,
+      entry,
       version: this.versions.acquire(key),
     }))
   }
 
   settle(pending: PendingWrites, outcome: SettleOutcome) {
-    for (const { key, envelope, version } of pending) {
+    for (const { key, entry, version } of pending) {
       const uncontested = this.versions.endWrite(key, version)
       // If another write to the key finished meanwhile, which one Redis applied last is unknown.
-      if (outcome === 'populate' && envelope && uncontested) this.store(key, envelope)
+      if (outcome === 'populate' && entry && uncontested) this.store(key, entry)
       else this.entries.delete(key)
     }
   }
 
-  private store(key: string, envelope: Envelope<unknown>) {
+  private store(key: string, entry: MemoryEntry) {
     if (this.entries.has(key)) {
       this.entries.delete(key)
     } else if (this.entries.size >= this.maxEntries) {
       this.entries.delete(this.entries.keys().next().value!)
     }
-    this.entries.set(key, envelope)
+    this.entries.set(key, entry)
   }
+}
+
+export const NOT_DECODED = Symbol('not decoded')
+
+// `value` is the value delivered with this write or read, or NOT_DECODED to decode on first hit.
+export function toMemoryEntry(
+  valueMode: SwrValueMode,
+  timing: SwrEntryTiming,
+  payload: Uint8Array,
+  codec: Pick<SwrCodec<unknown>, 'decode'>,
+  value: unknown,
+): MemoryEntry {
+  if (valueMode !== 'isolated' && value !== NOT_DECODED) return { value, timing }
+  return { timing, payload: ownBytes(payload), codec, isolated: valueMode === 'isolated' }
+}
+
+// Copies a view that would pin a much larger buffer (a codec slab, Node's Buffer pool, or a Redis
+// reply). Buffer#slice doesn't copy, hence the constructor.
+function ownBytes(payload: Uint8Array) {
+  return payload.byteLength * 2 < payload.buffer.byteLength ? new Uint8Array(payload) : payload
 }
 
 // Per-key write counters; entries exist only while an operation on the key is active.
