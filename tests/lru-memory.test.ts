@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import type { Envelope } from '../src/envelope.ts'
 import type { LruMemory } from '../src/memory.ts'
 import { createLruMemory } from './helpers/memory-harness.ts'
-import type { Envelope } from '../src/codec.ts'
 
 const envelope = <T>(value: T): Envelope<T> => ({
   value,
@@ -61,23 +61,6 @@ test('LruMemory: lifetime ends at stored freshness or the non-sliding maxTtl fro
   }
 })
 
-test('LruMemory: clone controls whether populated and returned values are isolated', () => {
-  for (const clone of [false, true]) {
-    const memory = createLruMemory({ clone })
-    const value = { tags: ['original'] }
-    populate(memory, 'key', envelope(value))
-    value.tags.push('after-populate')
-    const hit = memory.get<typeof value>('key', 1000)!.value
-    hit.tags.push('after-read')
-    const again = memory.get<typeof value>('key', 1000)!.value
-    assert.deepEqual([hit === value, again === hit], [!clone, !clone])
-    assert.deepEqual(
-      again.tags,
-      clone ? ['original'] : ['original', 'after-populate', 'after-read'],
-    )
-  }
-})
-
 test('LruMemory settle: an uncontested write populates, an evicting write removes the key', () => {
   const memory = createLruMemory()
   write(memory, 'key', envelope('written'))
@@ -114,22 +97,4 @@ test('LruMemory settle: a read begun before a settled write cannot populate; a l
   memory.endRead(older)
   memory.endRead(newer)
   assert.equal(memory.versionCount, 0)
-})
-
-test('LruMemory: an ineligible populate does not clone, so application getters do not run', () => {
-  const memory = createLruMemory({ clone: true })
-  let getterCalls = 0
-  const value = {
-    get tag() {
-      getterCalls++
-      return 'read'
-    },
-  }
-  const read = memory.beginRead('key')
-  memory.settle(memory.beginWrite([{ key: 'key' }]), 'evict')
-  memory.populate(read, envelope(value), 1000)
-  memory.endRead(read)
-  assert.deepEqual([getterCalls, memory.entryCount], [0, 0])
-  populate(memory, 'key', envelope(value))
-  assert.deepEqual([getterCalls, memory.entryCount], [1, 1])
 })

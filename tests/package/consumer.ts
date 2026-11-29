@@ -12,14 +12,17 @@ import {
   type SwrTimeoutPhase,
   type SwrWriteBatchInput,
 } from 'swr-redis'
+import { v8Codec } from 'swr-redis/codecs/v8'
 import { createSwrPaginatedCache, type SwrPaginatedPage } from 'swr-redis/pagination'
 import { Redis } from 'ioredis'
 
 const redis = new Redis({ lazyConnect: true })
 const runtime: SwrRuntime = 'serverless'
 const phase: SwrTimeoutPhase = 'wait'
+const codec = v8Codec()
 const swr = createSwrClient({
   redis,
+  codec,
   runtime,
   fetchTimeout: 7,
   staleWait: 0.15,
@@ -104,9 +107,9 @@ userCache.get(21)
 // @ts-expect-error Request-level memory only accepts false.
 userCache.get('1', { memory: true })
 // @ts-expect-error Client-level ttl must remain numeric.
-createSwrClient({ redis, ttl: () => 5 })
+createSwrClient({ redis, codec, ttl: () => 5 })
 // @ts-expect-error The clock is not an option.
-createSwrClient({ redis, now: () => 0 })
+createSwrClient({ redis, codec, now: () => 0 })
 // @ts-expect-error Narrow value codec cannot be used as universal client codec.
 createSwrClient({ redis, codec: strCodec })
 

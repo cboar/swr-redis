@@ -4,7 +4,6 @@ import {
   readEnvelopeHeader,
   readEnvelopePayload,
   type Envelope,
-  type EnvelopeHeader,
 } from './envelope.ts'
 import { DirectFetches } from './direct.ts'
 import { isFatalError, SwrTimeoutError, SwrValidationError } from './errors.ts'
@@ -17,7 +16,7 @@ import {
 } from './events.ts'
 import { requireNonEmpty } from './keys.ts'
 import { isCooldownMarker, RedisLock, type AcquireOutcome, type RedisWriteEntry } from './lock.ts'
-import { payloadMemoryEntry, type MemoryWrite, type ReadGuard } from './memory.ts'
+import type { MemoryWrite, ReadGuard } from './memory.ts'
 import {
   requireNonNegative,
   requirePositive,
@@ -61,7 +60,7 @@ type LockAttempt =
   | { status: Exclude<AcquireOutcome, 'acquired'> }
   | { status: 'redis_error'; err: unknown }
 
-// `value` is what a caller receives for this write.
+// `value` is what the caller receives for a primary write; otherwise it's unused.
 type PreparedWrite<V = unknown> = RedisWriteEntry &
   MemoryWrite & { readonly timing: SwrEntryTiming; readonly value: V }
 
@@ -75,8 +74,7 @@ interface ResolvedWrite<V> {
   readonly value: V
   readonly lifetime: Lifetime
   readonly codec: SwrCodec<V>
-  // Set for secondary entries: no caller receives them, so memory decodes them on first hit.
-  readonly deferDecode?: boolean
+  readonly secondary?: boolean
 }
 
 type PreparedCommit<T> =
@@ -112,7 +110,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
   private readonly options: ResolvedCacheOptions<T, Context>
   private readonly fetch: SwrCacheOptions<T, Context>['fetch']
   private readonly emit?: Emit
-  private readonly directFetches: DirectFetches<() => T>
+  private readonly directFetches: DirectFetches<T>
 
   constructor(client: ClientInternals, options: SwrCacheOptions<T, Context>) {
     this.client = client
@@ -245,17 +243,18 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       this.emit?.(errorEvent('unreadable_entry', req.key, {}))
       return undefined
     }
-    const { codec, valueMode } = this.options
-    const entry = decodeEntry(buf, header, accept, codec)
-    if (entry?.fresh && guard) {
-      const { envelope, payload, now } = entry
-      const memoryEntry =
-        valueMode === 'isolated'
-          ? payloadMemoryEntry(envelope.timing, payload, codec, true)
-          : envelope
-      this.client.memory.populate(guard, memoryEntry, now)
-    }
-    return entry
+    const { timing } = header
+    const now = Date.now()
+    if (now >= (accept === 'fresh' ? timing.freshUntilMs : timing.expiresAtMs)) return undefined
+
+    const fresh = now < timing.freshUntilMs
+    const keep = fresh ? guard : undefined
+    const payload = readEnvelopePayload(buf, header)
+    // A decoded value kept in memory must not pin a larger buffer, such as the Redis reply.
+    const value = this.options.codec.decode(keep ? ownBytes(payload) : payload)
+    const envelope = { value, timing }
+    if (keep) this.client.memory.populate(keep, envelope, now)
+    return { envelope, fresh }
   }
 
   private async tryLock(req: CacheRequest<Context>): Promise<LockAttempt> {
@@ -552,11 +551,14 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
   private async fetchDirect(req: CacheRequest<Context>) {
     req.signal?.throwIfAborted()
     const outcome = await this.directFetches.run(req.key, req.signal, () =>
-      startBoundedFetch(req.key, this.options.fetchTimeoutMs, async (signal) =>
-        this.deliverable(await this.fetchUncached(req, signal)),
-      ),
+      startBoundedFetch(req.key, this.options.fetchTimeoutMs, async (signal) => {
+        const value = await this.fetchUncached(req, signal)
+        // A source that ignores the signal can settle late; skip the codec for a discarded result.
+        signal.throwIfAborted()
+        return this.toDelivered(value)
+      }),
     )
-    if (outcome.status === 'resolved') return { value: outcome.value(), source: 'direct' as const }
+    if (outcome.status === 'resolved') return { value: outcome.value, source: 'direct' as const }
     throw outcome.err // reported once per fetch through DirectFetches' onFailed
   }
 
@@ -573,25 +575,10 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     return result instanceof SwrNoCache ? result.value : result
   }
 
-  // Returns a getter each caller of a shared result calls once. Decoding the first copy here lets
-  // a decode error fail the shared fetch in every mode; 'isolated' decodes later copies per call.
-  private deliverable(value: T): () => T {
-    const { valueMode, codec } = this.options
-    if (valueMode === 'original') return () => value
-    const payload = codec.encode(value)
-    const first = codec.decode(payload)
-    if (valueMode === 'decoded') return () => first
-    let taken = false
-    return () => {
-      if (taken) return codec.decode(payload)
-      taken = true
-      return first
-    }
-  }
-
-  private roundTrip(value: T): T {
-    const { valueMode, codec } = this.options
-    return valueMode === 'original' ? value : codec.decode(codec.encode(value))
+  // The value a caller receives when the write path is skipped (direct fetches, SwrNoCache).
+  private toDelivered(value: T): T {
+    const { codec } = this.options
+    return this.client.options.valueMode === 'original' ? value : codec.decode(codec.encode(value))
   }
 
   private serveStaleAfterError(
@@ -614,7 +601,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     startedAt: number,
   ): PreparedCommit<T> {
     if (result instanceof SwrNoCache) {
-      return { kind: 'no-cache', value: this.roundTrip(result.value) }
+      return { kind: 'no-cache', value: this.toDelivered(result.value) }
     }
 
     const isBatch = result instanceof SwrWriteBatch
@@ -684,7 +671,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     cachedAtMs: number,
     useMemory: boolean,
   ): PreparedWrite<V> {
-    const { key, value, lifetime, codec, deferDecode } = write
+    const { key, value, lifetime, codec, secondary } = write
     const { ttl, stale } = lifetime
     const ttlMs = toRedisTtlMs(ttl + stale)
     // Freeze once so callers cannot mutate shared deadlines.
@@ -695,18 +682,12 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     })
     const dataKey = this.client.keys.data(key)
     const { buffer, payload } = encodeEnvelope(value, timing, codec, this.options.compression)
-    const { valueMode } = this.options
-    const decodes = valueMode !== 'original'
-    // Decoding here also makes `set` throw on a codec that can't read its own output.
-    const delivered = decodes && !deferDecode ? codec.decode(payload) : value
-    const isolated = valueMode === 'isolated'
-    const keepsPayload = isolated || (decodes && deferDecode)
-    const entry = !useMemory
-      ? undefined
-      : keepsPayload
-        ? payloadMemoryEntry(timing, payload, codec, isolated)
-        : { value: delivered, timing }
-    return { key, dataKey, timing, buffer, ttlMs, value: delivered, entry }
+    // Decode only a value a caller or memory receives; for `set`, this checks that the codec can
+    // read its own output. A value kept in memory must not pin a larger buffer, such as a slab.
+    const decodes = this.client.options.valueMode === 'decoded' && (useMemory || !secondary)
+    const delivered = decodes ? codec.decode(useMemory ? ownBytes(payload) : payload) : value
+    const envelope = useMemory ? { value: delivered, timing } : undefined
+    return { key, dataKey, timing, buffer, ttlMs, value: delivered, envelope }
   }
 
   private resolveLifetime(
@@ -750,15 +731,11 @@ function fetched<T>(value: T, timing?: SwrEntryTiming): SwrGetResult<T> {
   return timing ? { value, source: 'fetch', timing } : { value, source: 'fetch' }
 }
 
-function decodeEntry<T>(buf: Buffer, header: EnvelopeHeader, accept: Accept, codec: SwrCodec<T>) {
-  const { timing } = header
-  const now = Date.now()
-  const deadlineMs = accept === 'fresh' ? timing.freshUntilMs : timing.expiresAtMs
-  if (now >= deadlineMs) return undefined
-
-  const payload = readEnvelopePayload(buf, header)
-  const value = codec.decode(payload)
-  return { envelope: { value, timing }, payload, fresh: now < timing.freshUntilMs, now }
+// Copies a view that would pin a much larger buffer (a codec slab, Node's Buffer pool, or a Redis
+// reply), before decoding a value memory will keep. Buffer#slice doesn't copy, hence the
+// constructor.
+function ownBytes(payload: Uint8Array) {
+  return payload.byteLength * 2 < payload.buffer.byteLength ? new Uint8Array(payload) : payload
 }
 
 function resolveSecondary(
@@ -771,7 +748,7 @@ function resolveSecondary(
     value: write.value,
     lifetime: { ttl: write.ttl ?? primary.ttl, stale: write.stale ?? primary.stale },
     codec: write.codec ?? primaryCodec,
-    deferDecode: true,
+    secondary: true,
   }
 }
 

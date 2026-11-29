@@ -25,10 +25,9 @@ export type SwrFailureStrategy = 'availability' | 'protect-source'
 
 /**
  * Serializes cached values. Both methods are synchronous.
- * - `encode`: the cache may keep the returned bytes (for example, in memory under `'isolated'`),
- *   so don't overwrite them later.
- * - `decode`: may run more than once on the same bytes, and may return values that reference
- *   them (as v8 `Buffer`s do). It must not modify them. The cache never modifies or reuses them.
+ * - `encode`: values returned to callers or kept in memory may reference the returned bytes, so
+ *   don't overwrite them later.
+ * - `decode`: may return values that reference the bytes (as v8 `Buffer`s do).
  */
 export interface SwrCodec<T = unknown> {
   encode: (value: T) => Uint8Array
@@ -39,11 +38,10 @@ export interface SwrCodec<T = unknown> {
  * How values reach callers:
  * - `'decoded'`: every value has been through the codec, so fetches, memory hits, and Redis hits
  *   return the same types. Memory hits share one object.
- * - `'isolated'`: like `'decoded'`, but every caller gets its own decoded copy.
  * - `'original'`: fetches and memory hits return the fetched object itself. Fastest, but types can
  *   differ on a Redis hit.
  */
-export type SwrValueMode = 'decoded' | 'isolated' | 'original'
+export type SwrValueMode = 'decoded' | 'original'
 
 /**
  * zlib compression settings for Redis payloads:
@@ -114,8 +112,6 @@ export interface SwrSharedOptions {
   lockTtl?: number
   /** Base interval in seconds between poll checks while waiting (plus up to 30% jitter). Default: `0.08`. */
   pollInterval?: number
-  /** How values reach callers (see `SwrValueMode`). Default: `'decoded'`. */
-  valueMode?: SwrValueMode
   /** Predicate marking fetch errors that should throw instead of falling back to a stale value (only rejects a caller still waiting for the refresh). */
   isFatal?: (err: unknown) => boolean
 }
@@ -130,7 +126,12 @@ export interface SwrClientOptions extends SwrSharedOptions {
   /** Process-local in-memory LRU cache shared across caches on this client (`true` uses default options). Default: `false`. */
   memory?: boolean | SwrMemoryOptions
   /** Serializer for every cache on this client. Import one from `swr-redis/codecs/*`. */
-  codec: SwrCodec<any>
+  codec: SwrCodec<unknown>
+  /**
+   * How values reach callers (see `SwrValueMode`). Client-wide because caches share memory.
+   * Default: `'decoded'`.
+   */
+  valueMode?: SwrValueMode
   /** Telemetry callback for client and cache events. Errors thrown or rejected by this callback are ignored. */
   onEvent?: (event: SwrEvent) => void
   /**
@@ -202,6 +203,7 @@ export interface SwrCacheOptions<
   T = unknown,
   Context = void,
   Result = SwrFetchResult<T>,
+  Codec extends SwrCodec<T> = SwrCodec<T>,
 > extends Omit<SwrSharedOptions, 'ttl' | 'stale'> {
   key: string | ((context: Context) => string)
   /** May return a value, `SwrNoCache`, or `SwrWriteBatch`. */
@@ -215,7 +217,7 @@ export interface SwrCacheOptions<
   /** Optional low-cardinality label reported as `event.cache`. */
   name?: string
   /** Codec for this cache. Default: the client's `codec`. */
-  codec?: SwrCodec<NoInfer<T>>
+  codec?: Codec
 }
 
 /** Writer-set deadlines of a cached value, as wall-clock milliseconds. */
@@ -266,8 +268,8 @@ export type SwrUnwrapFetchResult<R> = R extends SwrNoCache<infer V> | SwrWriteBa
 export interface SwrClient {
   cache: {
     // Infer the complete result before unwrapping; plain objects resembling wrappers stay intact.
-    <Result, Context = void>(
-      options: SwrCacheOptions<SwrUnwrapFetchResult<Result>, Context, Result>,
+    <Result, Context = void, Codec extends SwrCodec<SwrUnwrapFetchResult<Result>> = never>(
+      options: SwrCacheOptions<SwrUnwrapFetchResult<Result>, Context, Result, Codec>,
     ): SwrCache<SwrUnwrapFetchResult<Result>, Context>
     // Explicit type arguments describe the cached value, allowing SwrNoCache and SwrWriteBatch in fetch.
     <T = unknown, Context = void>(options: SwrCacheOptions<T, Context>): SwrCache<T, Context>

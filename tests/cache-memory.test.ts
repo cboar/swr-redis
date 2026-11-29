@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { SwrCacheImpl } from '../src/cache.ts'
-import { createSwrClient, SwrRedisError, SwrWriteBatch } from '../src/index.ts'
+import { SwrRedisError, SwrWriteBatch } from '../src/index.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import { COOLDOWN_MARKER, registerLockCommands } from '../src/lock.ts'
 import { DEFAULTS } from '../src/options.ts'
@@ -9,8 +9,9 @@ import type { SwrCodec, SwrEvent } from '../src/types.ts'
 import { createFakeRedis } from './fake-redis.ts'
 import { gateCommand } from './helpers/command-gate.ts'
 import { useRedisClock } from './helpers/clock.ts'
-import { decodeEnvelope, encodeEnvelope } from './helpers/envelope.ts'
+import { decodeEnvelope, encodeEnvelope, testCodec } from './helpers/envelope.ts'
 import { createLruMemory, memoryHarness } from './helpers/memory-harness.ts'
+import { createTestClient } from './helpers/client.ts'
 
 const { data: toDataKey, lock: toLockKey } = createRedisKeys(DEFAULTS.prefix)
 
@@ -35,7 +36,7 @@ function fakeClient(t: TestContext) {
 
 test('Memory: caches on a client share memory, kept consistent by set, invalidate and invalidateKeys', async (t) => {
   const { redis, reads } = fakeClient(t)
-  const swr = createSwrClient({ redis, memory: { maxEntries: 50 } })
+  const swr = createTestClient({ redis, memory: { maxEntries: 50 } })
   let aCalls = 0
   const cacheA = swr.cache({
     key: (id: string) => `shared:${id}`,
@@ -65,7 +66,7 @@ test('Memory: caches on a client share memory, kept consistent by set, invalidat
 
 test('Memory: caches on a client share a single LRU budget', async (t) => {
   const { redis, reads } = fakeClient(t)
-  const swr = createSwrClient({ redis, memory: { maxEntries: 2 }, ttl: 60 })
+  const swr = createTestClient({ redis, memory: { maxEntries: 2 }, ttl: 60 })
   const cacheA = swr.cache<string, string>({
     key: (id) => `a:${id}`,
     fetch: async (id) => `A-${id}`,
@@ -88,7 +89,7 @@ test('Memory: caches on a client share a single LRU budget', async (t) => {
 
 test('Memory: readers honor the writer-owned freshness without calling their own ttl', async (t) => {
   const { redis, reads } = fakeClient(t)
-  const swr = createSwrClient({
+  const swr = createTestClient({
     redis,
     memory: { maxEntries: 50, maxTtl: 10 },
   })
@@ -125,7 +126,7 @@ test('Memory: readers honor the writer-owned freshness without calling their own
 
 test('Memory lifetime wiring: delayed Redis read uses the remaining non-sliding memory cap', async (t) => {
   const { redis, reads } = fakeClient(t)
-  const writer = createSwrClient({ redis, memory: true }).cache<string | null>({
+  const writer = createTestClient({ redis, memory: true }).cache<string | null>({
     key: 'dyn-memory-delay',
     stale: ({ ttl }) => ttl,
     ttl: ({ value }) => (value === null ? 10 : 1),
@@ -135,9 +136,10 @@ test('Memory lifetime wiring: delayed Redis read uses the remaining non-sliding 
   assert.equal(reads.count, 1)
 
   redis.advanceTime(1500)
-  const reader = createSwrClient({ redis, memory: { maxEntries: 10, maxTtl: 2 } }).cache<
-    string | null
-  >({
+  const reader = createTestClient({
+    redis,
+    memory: { maxEntries: 10, maxTtl: 2 },
+  }).cache<string | null>({
     key: 'dyn-memory-delay',
     ttl: () => assert.fail('Redis read must not resolve reader TTL'),
     fetch: async () => 'unexpected',
@@ -155,7 +157,7 @@ test('Memory lifetime wiring: delayed Redis read uses the remaining non-sliding 
 
 test('Memory lifetime wiring: stored freshness expires a memory entry before the memory cap', async (t) => {
   const { redis, reads } = fakeClient(t)
-  const swr = createSwrClient({
+  const swr = createTestClient({
     redis,
     memory: { maxEntries: 50, maxTtl: 0.5 },
     runtime: 'serverless',
@@ -185,7 +187,7 @@ function optOutClient(
   options: { ttl?: number; runtime?: 'server' } = {},
 ) {
   const { redis, reads } = fakeClient(t)
-  const swr = createSwrClient({
+  const swr = createTestClient({
     redis,
     memory: true,
     runtime: 'serverless',
@@ -308,7 +310,7 @@ test('Failed writes evict memory and report the affected keys under both failure
       const label = `${operation} under ${failureStrategy}`
       const { redis, reads } = fakeClient(t)
       const events: SwrEvent[] = []
-      const swr = createSwrClient({
+      const swr = createTestClient({
         redis,
         memory: true,
         failureStrategy,
@@ -436,12 +438,10 @@ test('Memory: a resent commit that reports lock_lost still evicts, and a delayed
   assert.equal(reads.count, 2)
 })
 
-test('Memory clone: a value structuredClone rejects fails like an encode error, before Redis', async (t) => {
+test('Codec: a value the codec rejects fails like an encode error, before Redis', async (t) => {
   type Value = { tag: string; fn?: () => void }
-  const codec: SwrCodec<Value> = {
-    encode: (v) => Buffer.from(JSON.stringify({ tag: v.tag })),
-    decode: (b) => JSON.parse(Buffer.from(b).toString()) as Value,
-  }
+  // v8 serialization rejects functions.
+  const codec: SwrCodec<Value> = testCodec
   const uncloneable = { tag: 'new', fn: () => {} }
   for (const path of ['set', 'cold fetch', 'stale fetch', 'batch secondary'] as const) {
     const events: SwrEvent[] = []
@@ -460,7 +460,6 @@ test('Memory clone: a value structuredClone rejects fails like an encode error, 
             : uncloneable,
       },
       { runtime: 'serverless', onEvent: (event) => events.push(event) },
-      createLruMemory({ clone: true }),
     )
     if (path === 'set' || path === 'stale fetch') {
       await redis.set(
@@ -471,13 +470,13 @@ test('Memory clone: a value structuredClone rejects fails like an encode error, 
 
     if (path === 'set') {
       assert.deepEqual(await cache.get(), { tag: 'old' })
-      await assert.rejects(cache.set(undefined, uncloneable), { name: 'DataCloneError' })
+      await assert.rejects(cache.set(undefined, uncloneable), { message: /could not be cloned/ })
       assert.deepEqual(await cache.get(), { tag: 'old' }, path)
     } else if (path === 'stale fetch') {
       assert.deepEqual(await cache.get(), { tag: 'old' }, path)
       assert.ok(events.some((e) => e.type === 'error' && e.reason === 'stale_fallback'))
     } else {
-      await assert.rejects(cache.get(), { name: 'DataCloneError' }, path)
+      await assert.rejects(cache.get(), { message: /could not be cloned/ }, path)
       assert.ok(events.some((e) => e.type === 'error' && e.reason === 'fetch_cold_failure'))
     }
     const expected = path === 'cold fetch' || path === 'batch secondary' ? null : { tag: 'old' }
@@ -488,106 +487,32 @@ test('Memory clone: a value structuredClone rejects fails like an encode error, 
     assert.equal(await redis.get(toLockKey('clone')), lock, path)
   }
 
+  // Opting out of memory still delivers a decoded copy.
   for (const scope of scopes) {
-    const { redis, cache } = memoryHarness<Value>(
-      t,
-      {
-        key: 'clone-opt',
-        ttl: 5,
-        codec,
-        ...(scope === 'cache' && { memory: false as const }),
-        fetch: async () => uncloneable,
-      },
-      {},
-      createLruMemory({ clone: true }),
-    )
-    if (scope === 'cache') await cache.set(undefined, uncloneable)
-    else assert.equal(await cache.get(undefined, { memory: false }), uncloneable, scope)
+    const value = { tag: 'new' }
+    const { redis, cache } = memoryHarness<Value>(t, {
+      key: 'clone-opt',
+      ttl: 5,
+      codec,
+      ...(scope === 'cache' && { memory: false as const }),
+      fetch: async () => value,
+    })
+    if (scope === 'cache') await cache.set(undefined, value)
+    else {
+      const result = await cache.get(undefined, { memory: false })
+      assert.notEqual(result, value, scope)
+      assert.deepEqual(result, value, scope)
+    }
     const data = await redis.getBuffer(toDataKey('clone-opt'))
     assert.deepEqual(data && decodeEnvelope(data, codec).value, { tag: 'new' }, scope)
   }
 })
 
-test('Memory clone: a populate clone error propagates on the initial read and on a cold poll', async (t) => {
-  for (const path of ['initial read', 'cold poll'] as const) {
-    let value: Record<string, unknown> = { fn: () => {} }
-    const codec = { encode: () => new Uint8Array([1]), decode: () => value }
-    const { redis, cache } = memoryHarness<Record<string, unknown>>(
-      t,
-      { key: 'read-clone', codec, fetch: async () => assert.fail('must not fetch') },
-      { pollInterval: 0.005 },
-      createLruMemory({ clone: true }),
-    )
-    const envelope = encodeEnvelope(
-      { value, cachedAtMs: 1000, freshUntilMs: 5000, expiresAtMs: 10_000 },
-      codec,
-    )
-    if (path === 'initial read') {
-      await redis.set(toDataKey('read-clone'), envelope)
-    } else {
-      await redis.set(toLockKey('read-clone'), 'other-owner', 'PX', 5000)
-      const mgetBuffer = redis.mgetBuffer.bind(redis)
-      redis.mgetBuffer = (async (...keys: string[]) => {
-        redis.mgetBuffer = mgetBuffer
-        await redis.set(toDataKey('read-clone'), envelope)
-        return mgetBuffer(...keys)
-      }) as typeof redis.mgetBuffer
-    }
-    await assert.rejects(cache.get(), { name: 'DataCloneError' }, path)
-    value = { ok: true }
-    assert.deepEqual(await cache.get(), { ok: true }, path)
-  }
-})
-
-test('Memory clone: a populate clone error during a stale wait serves the stale snapshot', async (t) => {
-  const events: SwrEvent[] = []
-  let fetches = 0
-  const text: SwrCodec<string> = {
-    encode: (value) => Buffer.from(value),
-    decode: (bytes) => Buffer.from(bytes).toString(),
-  }
-  // The replacement decodes to a value structuredClone rejects.
-  const codec: SwrCodec<Record<string, unknown>> = {
-    encode: () => assert.fail('must not encode'),
-    decode: (bytes) => (text.decode(bytes) === 'stale' ? { tag: 'stale' } : { fn: () => {} }),
-  }
-  const { redis, cache } = memoryHarness<Record<string, unknown>>(
-    t,
-    {
-      key: 'stale-clone',
-      codec,
-      fetch: async () => ({ fetched: ++fetches }),
-    },
-    { staleWait: 10, failureStrategy: 'protect-source', onEvent: (e) => events.push(e) },
-    createLruMemory({ clone: true }),
-  )
-  await redis.set(
-    toDataKey('stale-clone'),
-    encodeEnvelope({ value: 'stale', cachedAtMs: 0, freshUntilMs: 500, expiresAtMs: 10_000 }, text),
-  )
-  await redis.set(toLockKey('stale-clone'), 'other-owner', 'PX', 5000)
-  const mgetBuffer = redis.mgetBuffer.bind(redis)
-  redis.mgetBuffer = (async (...keys: string[]) => {
-    redis.mgetBuffer = mgetBuffer
-    await redis.set(toDataKey('stale-clone'), stored('fresh', 5000, text))
-    return mgetBuffer(...keys)
-  }) as typeof redis.mgetBuffer
-
-  assert.deepEqual(await cache.get(), { tag: 'stale' })
-  assert.equal(fetches, 0)
-  const fallback = events.find((e) => e.type === 'error')
-  assert.ok(fallback?.type === 'error' && fallback.reason === 'stale_fallback')
-  assert.equal(fallback.stage, 'read')
-  assert.equal((fallback.err as Error).name, 'DataCloneError')
-})
-
-test('Memory clone: set() stores a clone, so mutating the input afterwards does not reach memory', async (t) => {
-  const { redis, cache } = memoryHarness<{ nested: { tags: string[] } }>(
-    t,
-    { key: 'set-clone', fetch: async () => assert.fail('must not fetch') },
-    {},
-    createLruMemory({ clone: true }),
-  )
+test('Memory: set() stores a decoded copy, so mutating the input afterwards does not reach memory', async (t) => {
+  const { redis, cache } = memoryHarness<{ nested: { tags: string[] } }>(t, {
+    key: 'set-clone',
+    fetch: async () => assert.fail('must not fetch'),
+  })
   const value = { nested: { tags: ['original'] } }
   await cache.set(undefined, value)
   value.nested.tags.push('after-set')
@@ -612,30 +537,20 @@ test('Memory: a stale Redis read does not take an LRU slot from a fresh entry', 
   assert.equal(reads.count, 0)
 })
 
-test('Memory clone: a write settled synchronously by a populate clone getter blocks the populate', async (t) => {
-  const { redis, cache } = memoryHarness<{ tag: string }>(
-    t,
-    {
-      key: 'sync-settle',
-      codec: {
-        encode: (v) => Buffer.from(v.tag),
-        decode: (bytes) => {
-          const tag = Buffer.from(bytes).toString()
-          if (tag !== 'old') return { tag }
-          let invalidation: Promise<void> | undefined
-          return {
-            get tag() {
-              invalidation ??= cache.invalidate()
-              return 'old'
-            },
-          }
-        },
+test('Memory: a write settled synchronously from decode blocks the populate', async (t) => {
+  let invalidation: Promise<void> | undefined
+  const { redis, cache } = memoryHarness<{ tag: string }>(t, {
+    key: 'sync-settle',
+    codec: {
+      encode: (v) => Buffer.from(v.tag),
+      decode: (bytes) => {
+        const tag = Buffer.from(bytes).toString()
+        if (tag === 'old') invalidation ??= cache.invalidate()
+        return { tag }
       },
-      fetch: async () => assert.fail('must not fetch'),
     },
-    {},
-    createLruMemory({ clone: true }),
-  )
+    fetch: async () => assert.fail('must not fetch'),
+  })
   const codec = { encode: (v: { tag: string }) => Buffer.from(v.tag), decode: () => ({ tag: '' }) }
   await redis.set(toDataKey('sync-settle'), stored({ tag: 'old' }, 5000, codec))
   const read = gateCommand(redis.getBuffer.bind(redis), 'after execution')
@@ -643,7 +558,7 @@ test('Memory clone: a write settled synchronously by a populate clone getter blo
   const pending = cache.get()
   await read.entered
   await redis.set(toDataKey('sync-settle'), stored({ tag: 'new' }, 5000, codec))
-  // The invalidation's Redis call throws before any await, so it settles inside the getter.
+  // The invalidation's Redis call throws before any await, so it settles inside decode.
   redis.unlink = (() => {
     throw new RangeError('Maximum call stack size exceeded')
   }) as typeof redis.unlink
@@ -725,28 +640,24 @@ test('Memory: a delayed commit reply cannot reinstall the fetched value after a 
   }
 })
 
-test('Memory: a set started by a getter during a populate clone wins', async (t) => {
+test('Memory: a set started from decode during a read wins', async (t) => {
   const {
     redis,
     cache: writer,
     internals,
-  } = memoryHarness<{ tag: string }>(
-    t,
-    { key: 'getter', fetch: async () => assert.fail('must not fetch') },
-    {},
-    createLruMemory({ clone: true }),
-  )
+  } = memoryHarness<{ tag: string }>(t, {
+    key: 'getter',
+    fetch: async () => assert.fail('must not fetch'),
+  })
   let write: Promise<void> | undefined
   const reader = new SwrCacheImpl<{ tag: string }>(internals, {
     key: 'getter',
     codec: {
       encode: () => new Uint8Array([1]),
-      decode: () => ({
-        get tag() {
-          write ??= writer.set(undefined, { tag: 'explicit' })
-          return 'old'
-        },
-      }),
+      decode: () => {
+        write ??= writer.set(undefined, { tag: 'explicit' })
+        return { tag: 'old' }
+      },
     },
     fetch: async () => assert.fail('must not fetch'),
   })

@@ -1,21 +1,23 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { ObjectId } from 'bson'
-import { createSwrClient, SwrWriteBatch, type SwrCodec, type SwrEvent } from '../src/index.ts'
-import { ENVELOPE_HEADER_SIZE, readEnvelopeHeader } from '../src/codec.ts'
+import { BSON, ObjectId } from 'bson'
+import { SwrWriteBatch, type SwrCodec, type SwrEvent } from '../src/index.ts'
+import { ENVELOPE_HEADER_SIZE, readEnvelopeHeader } from '../src/envelope.ts'
+import { bsonCodec } from '../src/codecs/bson.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import { COOLDOWN_MARKER } from '../src/lock.ts'
 import { DEFAULTS } from '../src/options.ts'
 import { createFakeRedis } from './fake-redis.ts'
 import { decodeEnvelope, encodeEnvelope } from './helpers/envelope.ts'
 import { useRedisClock } from './helpers/clock.ts'
+import { createTestClient } from './helpers/client.ts'
 
 const mapCodec: SwrCodec<Map<string, number>> = {
   encode: (value) => Buffer.from(JSON.stringify([...value])),
   decode: (bytes) => new Map(JSON.parse(Buffer.from(bytes).toString())),
 }
 
-test('Default BSON codec preserves documented data types through Redis with memory bypassed', async () => {
+test('BSON codec preserves documented data types through Redis with memory bypassed', async () => {
   let calls = 0
   const value = {
     id: new ObjectId(),
@@ -23,7 +25,11 @@ test('Default BSON codec preserves documented data types through Redis with memo
     data: Buffer.from('hello'),
     nested: [null, true, 1.25, 'text', { count: 2 }],
   }
-  const swr = createSwrClient({ redis: createFakeRedis(), memory: false })
+  const swr = createTestClient({
+    redis: createFakeRedis(),
+    codec: bsonCodec({ BSON, deserialize: { promoteBuffers: true } }),
+    memory: false,
+  })
   const cache = swr.cache({
     key: 'data',
     fetch: async () => {
@@ -177,7 +183,7 @@ test('Codecs: a cache codec overrides the client codec, which overrides BSON', a
   }
   const redis = createFakeRedis()
   const { data: dataKey } = createRedisKeys(DEFAULTS.prefix)
-  const swr = createSwrClient({ redis, codec: jsonCodec, compression: false })
+  const swr = createTestClient({ redis, codec: jsonCodec, compression: false })
   const defaultCache = swr.cache<{ text: string }>({
     key: 'json',
     fetch: async () => ({ text: 'hello' }),
@@ -212,7 +218,7 @@ test('Custom codec encoding failure starts a cooldown without populating Redis o
   useRedisClock(t, redis)
   const { data: dataKey, lock: lockKey } = createRedisKeys(DEFAULTS.prefix)
   const failure = new Error('Cannot encode')
-  const swr = createSwrClient({ redis, memory: true })
+  const swr = createTestClient({ redis, memory: true })
   const reader = swr.cache({
     key: 'primary',
     fetch: async () => assert.fail('reader must not fetch'),
@@ -259,7 +265,13 @@ test('Header-first expiry check skips payload decoding for expired reads and sta
       trackedCodec,
     ),
   )
-  const swr = createSwrClient({ redis, staleWait: 10, pollInterval: 0.001 })
+  // 'original' keeps the fetched value from being decoded, so only reads count.
+  const swr = createTestClient({
+    redis,
+    valueMode: 'original',
+    staleWait: 10,
+    pollInterval: 0.001,
+  })
   const expiredCache = swr.cache({
     key: 'expired',
     codec: trackedCodec,
@@ -323,7 +335,7 @@ test('Synchronous decoder crossing deadlines keeps the pre-decode read admission
       slowCodec,
     ),
   )
-  const cache = createSwrClient({ redis }).cache({
+  const cache = createTestClient({ redis }).cache({
     key: 'slow-fresh',
     codec: slowCodec,
     fetch: async () => assert.fail('must not fetch when header was fresh before decode'),
@@ -388,7 +400,7 @@ for (const [path, fault, expectedEvents] of [
 
     let fetches = 0
     const events: SwrEvent[] = []
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       memory: true,
       staleWait: 10,
@@ -452,7 +464,7 @@ for (const [format, corrupt] of UNREADABLE_FORMATS) {
       })
       corrupt(unreadable)
       const events: string[] = []
-      const cache = createSwrClient({
+      const cache = createTestClient({
         redis,
         pollInterval: 0.001,
         onEvent: (event) =>
@@ -519,7 +531,7 @@ test('Class-based codecs keep their this binding on every encode and decode path
     }
   }
   const redis = createFakeRedis()
-  const swr = createSwrClient({ redis, codec: new PrefixCodec<unknown>('client:') })
+  const swr = createTestClient({ redis, codec: new PrefixCodec<unknown>('client:') })
   const labels = swr.cache({
     key: (id: string) => `label:${id}`,
     codec: new PrefixCodec<string>('label:'),
@@ -529,9 +541,9 @@ test('Class-based codecs keep their this binding on every encode and decode path
     key: (id: string) => `count:${id}`,
     fetch: async (): Promise<number> => assert.fail('secondary write must be read back'),
   })
+  // The unset secondary codec defaults to this cache's, here the client's.
   const primary = swr.cache({
     key: 'primary',
-    codec: new PrefixCodec<{ ok: boolean }>('primary:'),
     fetch: async () =>
       new SwrWriteBatch({
         primary: { ok: true },

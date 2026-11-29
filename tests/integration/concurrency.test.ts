@@ -4,8 +4,9 @@ import { COOLDOWN_MARKER } from '../../src/lock.ts'
 import { DEFAULTS } from '../../src/options.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createSwrClient, type SwrEvent } from '../../src/index.ts'
+import { type SwrEvent } from '../../src/index.ts'
 import { encodeEnvelope } from '../helpers/envelope.ts'
+import { createTestClient } from '../helpers/client.ts'
 
 const { data: toDataKey, lock: toLockKey } = createRedisKeys(DEFAULTS.prefix)
 
@@ -35,11 +36,11 @@ test(
       return `data-for-${id}-fetch-${upstreamFetchCount}`
     }
 
-    const workerA = createSwrClient(options).cache({
+    const workerA = createTestClient(options).cache({
       key: (id: string) => `stress:${id}`,
       fetch: fetchValue,
     })
-    const workerB = createSwrClient(options).cache({
+    const workerB = createTestClient(options).cache({
       key: (id: string) => `stress:${id}`,
       fetch: fetchValue,
     })
@@ -93,7 +94,7 @@ for (const phase of ['cold', 'stale'] as const) {
           if (event.type === 'miss' && event.action === 'wait') waits.push(event.key)
         },
       }
-      const failingSwr = createSwrClient(options)
+      const failingSwr = createTestClient(options)
       const failing = failingSwr.cache({
         key: 'cooling',
         fetch: async () => {
@@ -101,7 +102,7 @@ for (const phase of ['cold', 'stale'] as const) {
         },
       })
       let fetches = 0
-      const other = createSwrClient(options).cache({
+      const other = createTestClient(options).cache({
         key: 'cooling',
         fetch: async () => {
           fetches++

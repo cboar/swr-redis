@@ -7,7 +7,7 @@ export interface Envelope<T> {
   readonly timing: SwrEntryTiming
 }
 
-export type EnvelopeHeader = NonNullable<ReturnType<typeof readEnvelopeHeader>>
+type EnvelopeHeader = NonNullable<ReturnType<typeof readEnvelopeHeader>>
 
 // Layout: u8 version, u8 flags, u16 header length, u8 compression, 3 reserved bytes, then
 // big-endian float64 freshUntilMs, expiresAtMs, cachedAtMs. Deadline offsets never move.
@@ -46,7 +46,7 @@ export function readEnvelopeHeader(buffer: Uint8Array) {
 export function encodeEnvelope<T>(
   value: T,
   timing: SwrEntryTiming,
-  codec: Pick<SwrCodec<T>, 'encode'>,
+  codec: SwrCodec<T>,
   compression: ResolvedCompression,
 ) {
   const payload = codec.encode(value)
@@ -66,7 +66,6 @@ export function encodeEnvelope<T>(
   return { buffer: out, payload }
 }
 
-// Inflates once, so the payload can be both decoded and kept in memory.
 export function readEnvelopePayload(buffer: Uint8Array, header: EnvelopeHeader) {
   const payload = buffer.subarray(header.headerLength)
   return header.deflated ? zlib.inflateSync(payload) : payload

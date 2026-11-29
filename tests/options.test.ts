@@ -1,4 +1,4 @@
-import { decodeEnvelope } from './helpers/envelope.ts'
+import { decodeEnvelope, testCodec } from './helpers/envelope.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import {
   DEFAULTS,
@@ -8,10 +8,11 @@ import {
 } from '../src/options.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createSwrClient, SwrValidationError } from '../src/index.ts'
+import { SwrValidationError } from '../src/index.ts'
 import type { SwrSharedOptions } from '../src/types.ts'
 import { createFakeRedis } from './fake-redis.ts'
 import { useRedisClock } from './helpers/clock.ts'
+import { createTestClient } from './helpers/client.ts'
 
 interface InvalidOptionCase {
   label: string
@@ -88,11 +89,11 @@ const INVALID_OPTION_CASES: InvalidOptionCase[] = [
 
 test('Options validation: rejects invalid options on both client defaults and per-cache overrides', () => {
   const redis = createFakeRedis()
-  const baseClient = createSwrClient({ redis })
+  const baseClient = createTestClient({ redis })
 
   for (const { label, options, expectedFragment } of INVALID_OPTION_CASES) {
     assert.throws(
-      () => createSwrClient({ redis, ...options }),
+      () => createTestClient({ redis, ...options }),
       (err: unknown) => err instanceof SwrValidationError && err.message.includes(expectedFragment),
       `Expected client validation failure for ${label}`,
     )
@@ -111,8 +112,8 @@ test('Options validation: rejects empty prefixes, cache names, and keys', async 
   const rejects = (fragment: string) => (err: unknown) =>
     err instanceof SwrValidationError && err.message.includes(fragment)
 
-  assert.throws(() => createSwrClient({ redis, prefix: '' }), rejects('prefix'))
-  const swr = createSwrClient({ redis })
+  assert.throws(() => createTestClient({ redis, prefix: '' }), rejects('prefix'))
+  const swr = createTestClient({ redis })
   assert.throws(() => swr.cache({ name: '', key: 'k', fetch: async () => 'v' }), rejects('name'))
   assert.throws(() => swr.cache({ key: '', fetch: async () => 'v' }), rejects('key'))
   const dynamic = swr.cache({ key: () => '', fetch: async () => 'v' })
@@ -121,7 +122,7 @@ test('Options validation: rejects empty prefixes, cache names, and keys', async 
   await assert.rejects(swr.invalidateKeys(['']), rejects('key'))
 
   // Every key is validated before any eviction.
-  const withMemory = createSwrClient({ redis, memory: true })
+  const withMemory = createTestClient({ redis, memory: true })
   const a = withMemory.cache({ key: 'a', fetch: async () => 'fetched' })
   await a.set(undefined, 'kept')
   await redis.unlink(keys.data('a'))
@@ -133,7 +134,7 @@ test('Options validation: enforces merged cross-layer resolved Redis TTL ceiling
   const redis = createFakeRedis()
   const halfMaxPlusOne = Math.floor(Number.MAX_SAFE_INTEGER / 2000) + 1
 
-  const clientWithHighTtl = createSwrClient({ redis, ttl: halfMaxPlusOne })
+  const clientWithHighTtl = createTestClient({ redis, ttl: halfMaxPlusOne })
   assert.throws(
     () =>
       clientWithHighTtl.cache({
@@ -149,7 +150,7 @@ test('Options validation: enforces merged cross-layer resolved Redis TTL ceiling
     fetch: async () => 'v',
   })
 
-  const clientWithHighStale = createSwrClient({
+  const clientWithHighStale = createTestClient({
     redis,
     stale: Math.floor(Number.MAX_SAFE_INTEGER / 2000),
   })
@@ -171,7 +172,7 @@ test('Options validation: enforces merged cross-layer resolved Redis TTL ceiling
   // A callback ttl is always positive, so an oversized stale alone fails every write.
   assert.throws(
     () =>
-      createSwrClient({ redis }).cache({
+      createTestClient({ redis }).cache({
         key: 'callback-ttl-oversized-stale',
         ttl: () => 1,
         stale: Math.floor(Number.MAX_SAFE_INTEGER / 1000) + 1,
@@ -192,7 +193,7 @@ test('Options: omitting memory or setting it to false uses Redis on each read', 
       return getBuffer(key)
     }
     let fetches = 0
-    const cache = createSwrClient({ redis, ttl: 60, ...options }).cache({
+    const cache = createTestClient({ redis, ttl: 60, ...options }).cache({
       key: 'no-memory',
       fetch: async () => `val-${++fetches}`,
     })
@@ -207,7 +208,7 @@ test('Options validation: validates client-only memory options', () => {
 
   for (const maxEntries of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
     assert.throws(
-      () => createSwrClient({ redis, memory: { maxEntries } }),
+      () => createTestClient({ redis, memory: { maxEntries } }),
       (err: unknown) =>
         err instanceof SwrValidationError && err.message.includes('memory.maxEntries'),
       `Expected failure for memory.maxEntries=${String(maxEntries)}`,
@@ -216,7 +217,7 @@ test('Options validation: validates client-only memory options', () => {
 
   for (const maxTtl of [0, -5, NaN, Infinity, -Infinity]) {
     assert.throws(
-      () => createSwrClient({ redis, memory: { maxTtl } }),
+      () => createTestClient({ redis, memory: { maxTtl } }),
       (err: unknown) => err instanceof SwrValidationError && err.message.includes('memory.maxTtl'),
       `Expected failure for memory.maxTtl=${String(maxTtl)}`,
     )
@@ -260,9 +261,9 @@ test('Options validation: accepts valid boundary values on client and cache over
   ]
 
   for (const [idx, options] of boundaryOptions.entries()) {
-    const client = createSwrClient({
+    const client = createTestClient({
       redis,
-      memory: { maxEntries: 1, maxTtl: 0.1, clone: true },
+      memory: { maxEntries: 1, maxTtl: 0.1 },
       ...options,
     })
     client.cache({
@@ -273,7 +274,7 @@ test('Options validation: accepts valid boundary values on client and cache over
   }
 
   // A dynamic ttl callback is accepted without being invoked at registration time.
-  createSwrClient({ redis }).cache({
+  createTestClient({ redis }).cache({
     key: 'dynamic-ttl-config',
     ttl: () => assert.fail('ttl callback must not run at registration'),
     fetch: async () => 'ok',
@@ -283,7 +284,7 @@ test('Options validation: accepts valid boundary values on client and cache over
 test('Options inheritance: client ttl and stale, per-cache overrides, and the default stale window set independent deadlines', async (t) => {
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
-  const swr = createSwrClient({ redis, ttl: 0.2, stale: 0 })
+  const swr = createTestClient({ redis, ttl: 0.2, stale: 0 })
   const inherited = swr.cache({ key: 'inherited', fetch: async () => null })
   let calls = 0
   const overridden = swr.cache({
@@ -297,7 +298,7 @@ test('Options inheritance: client ttl and stale, per-cache overrides, and the de
     fetch: async () => null,
   })
   // The default stale window is 4 * ttl, so an entry stays usable for 5 * ttl.
-  const defaulted = createSwrClient({ redis, ttl: 2 }).cache({
+  const defaulted = createTestClient({ redis, ttl: 2 }).cache({
     key: 'defaulted',
     fetch: async () => null,
   })
@@ -321,7 +322,7 @@ test('Options inheritance: client ttl and stale, per-cache overrides, and the de
 test('Options validation: a per-call staleWait is validated even when memory would serve the call', async (t) => {
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
-  const cache = createSwrClient({ redis, memory: true }).cache({
+  const cache = createTestClient({ redis, memory: true }).cache({
     key: 'per-call',
     fetch: async () => 'value',
   })
@@ -339,7 +340,12 @@ test('Options validation: a per-call staleWait is validated even when memory wou
 })
 
 test('Options inheritance: timing fields merge independently, and zero disables staleWait and failureCooldown', () => {
-  const client = resolveClientOptions({ fetchTimeout: 5, staleWait: 0.25, failureCooldown: 0 })
+  const client = resolveClientOptions({
+    codec: testCodec,
+    fetchTimeout: 5,
+    staleWait: 0.25,
+    failureCooldown: 0,
+  })
   const cache = resolveCacheOptions(client, {
     key: 'k',
     fetch: async () => 'v',
@@ -351,7 +357,7 @@ test('Options inheritance: timing fields merge independently, and zero disables 
   assert.equal(cache.failureCooldownMs, 0)
   assert.equal(cache.lockTtlMs, 500)
 
-  const defaults = resolveCacheOptions(resolveClientOptions({}), {
+  const defaults = resolveCacheOptions(resolveClientOptions({ codec: testCodec }), {
     key: 'k',
     fetch: async () => 'v',
     staleWait: Infinity,

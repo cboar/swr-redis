@@ -20,6 +20,30 @@
       "source": "./src/pagination/index.ts",
       "import": "./dist/pagination/index.js",
       "default": "./dist/pagination/index.js"
+    },
+    "./codecs/msgpackr": {
+      "types": "./dist/codecs/msgpackr.d.ts",
+      "source": "./src/codecs/msgpackr.ts",
+      "import": "./dist/codecs/msgpackr.js",
+      "default": "./dist/codecs/msgpackr.js"
+    },
+    "./codecs/v8": {
+      "types": "./dist/codecs/v8.d.ts",
+      "source": "./src/codecs/v8.ts",
+      "import": "./dist/codecs/v8.js",
+      "default": "./dist/codecs/v8.js"
+    },
+    "./codecs/bson": {
+      "types": "./dist/codecs/bson.d.ts",
+      "source": "./src/codecs/bson.ts",
+      "import": "./dist/codecs/bson.js",
+      "default": "./dist/codecs/bson.js"
+    },
+    "./codecs/json": {
+      "types": "./dist/codecs/json.d.ts",
+      "source": "./src/codecs/json.ts",
+      "import": "./dist/codecs/json.js",
+      "default": "./dist/codecs/json.js"
     }
   },
   "files": [
@@ -67,8 +91,13 @@
     "check": "npm run format:check && npm run typecheck && npm test && npm run test:package"
   },
   "peerDependencies": {
-    "bson": "^6.10.4 || ^7.0.0",
-    "ioredis": "^5.11.1 || ^6.0.0"
+    "ioredis": "^5.11.1 || ^6.0.0",
+    "msgpackr": "^2.1.4"
+  },
+  "peerDependenciesMeta": {
+    "msgpackr": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@tsconfig/node24": "^24.0.4",
@@ -77,6 +106,7 @@
     "bson-v6": "npm:bson@6.10.4",
     "ioredis": "^6.0.0",
     "ioredis-v5": "npm:ioredis@5.11.1",
+    "msgpackr": "^2.1.4",
     "prettier": "^3.10.1",
     "typescript": "^6.0.3"
   },

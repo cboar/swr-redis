@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createFakeRedis } from './fake-redis.ts'
-import { createSwrClient, SwrNoCache, SwrValidationError, type SwrCodec } from '../src/index.ts'
+import { SwrNoCache, SwrValidationError, type SwrCodec } from '../src/index.ts'
 import { createSwrPaginatedCache, type SwrPaginatedPage } from '../src/pagination/index.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import { COOLDOWN_MARKER } from '../src/lock.ts'
 import { DEFAULTS } from '../src/options.ts'
 import { useRedisClock } from './helpers/clock.ts'
+import { createTestClient } from './helpers/client.ts'
 
 const { data: dataKey, lock: lockKey } = createRedisKeys(DEFAULTS.prefix)
 
@@ -14,7 +15,7 @@ const INVALID_NON_NEGATIVE_INTS = [-1, 1.5, NaN, Infinity, -Infinity, Number.MAX
 const INVALID_POSITIVE_INTS = [0, ...INVALID_NON_NEGATIVE_INTS]
 
 test('createSwrPaginatedCache: validates static pageSize and prefetchPages at creation', () => {
-  const swr = createSwrClient({ redis: createFakeRedis() })
+  const swr = createTestClient({ redis: createFakeRedis() })
 
   for (const pageSize of INVALID_POSITIVE_INTS) {
     assert.throws(
@@ -68,7 +69,7 @@ test('createSwrPaginatedCache: rejects invalid dynamic pageIndex, pageSize, and 
     pageSize: number
   }
 
-  const swr = createSwrClient({ redis: createFakeRedis() })
+  const swr = createTestClient({ redis: createFakeRedis() })
   let keyCalls = 0
   let fetchCalls = 0
 
@@ -130,7 +131,7 @@ test('createSwrPaginatedCache: rejects invalid dynamic pageIndex, pageSize, and 
 
 test('createSwrPaginatedCache: pre-warms secondary pages and caps over-returning fetchers at prefetchPages', async () => {
   const redis = createFakeRedis()
-  const swr = createSwrClient({ redis })
+  const swr = createTestClient({ redis })
   let dbQueries = 0
 
   interface QueryCtx {
@@ -208,7 +209,7 @@ test('createSwrPaginatedCache: pre-warms secondary pages and caps over-returning
 })
 
 test('createSwrPaginatedCache: uses the source page size when computing prefetch keys', async () => {
-  const swr = createSwrClient({ redis: createFakeRedis() })
+  const swr = createTestClient({ redis: createFakeRedis() })
   const fetched: number[] = []
   const cache = createSwrPaginatedCache(swr, {
     pageSize: (page) => (page === 1 ? 3 : 2),
@@ -229,7 +230,7 @@ test('createSwrPaginatedCache: uses the source page size when computing prefetch
 
 test('createSwrPaginatedCache: supports SwrNoCache without caching primary or prewarming secondary pages', async () => {
   const redis = createFakeRedis()
-  const swr = createSwrClient({ redis, memory: true })
+  const swr = createTestClient({ redis, memory: true })
   let calls = 0
   let ttlCalls = 0
   const keyCalls: number[] = []
@@ -281,7 +282,7 @@ test('createSwrPaginatedCache: uses limit=pageSize on availability fallback (cac
   let generation = 0
   let encodeCalls = 0
   const keyPages: number[] = []
-  const swr = createSwrClient({
+  const swr = createTestClient({
     redis,
     failureStrategy: 'availability',
   })
@@ -334,7 +335,7 @@ test('createSwrPaginatedCache: uses limit=pageSize on availability fallback (cac
     assert.equal(fallbackPage.docs[0]!.id, 205)
     assert.deepEqual(observed[1], { skip: 5, limit: 5, cacheWrite: 'skip' })
     assert.deepEqual(keyPages, [1], 'fallback must not invoke key callback for secondary pages')
-    assert.equal(encodeCalls, 0, 'fallback must not encode primary or secondary pages')
+    assert.equal(encodeCalls, 1, 'fallback must encode only the delivered primary page')
   } finally {
     redis.getBuffer = origGetBuffer
   }
@@ -353,7 +354,7 @@ test('createSwrPaginatedCache: single page codec round-trips primary and prefetc
     },
   }
   let fetches = 0
-  const swr = createSwrClient({ redis, memory: true, ttl: 60 })
+  const swr = createTestClient({ redis, memory: true, ttl: 60 })
   const cache = createSwrPaginatedCache(swr, {
     pageSize: 2,
     prefetchPages: 1,
@@ -386,7 +387,7 @@ test('createSwrPaginatedCache: a default (staleWait 0) stale refresh warms secon
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
   const waitUntilPromises: Promise<unknown>[] = []
-  const swr = createSwrClient({
+  const swr = createTestClient({
     redis,
     memory: true,
     ttl: 5,
@@ -420,7 +421,7 @@ test('createSwrPaginatedCache: overwrites fresh and stale secondary pages in Red
   let fetches = 0
   let ttlCalls = 0
 
-  const swr = createSwrClient({
+  const swr = createTestClient({
     redis,
     memory: true,
     ttl: 10,
@@ -458,23 +459,20 @@ test('createSwrPaginatedCache: overwrites fresh and stale secondary pages in Red
   assert.equal(fetches, 1)
 })
 
-test('createSwrPaginatedCache: a secondary clone failure fails the batch before Redis and keeps memory', async () => {
+test('createSwrPaginatedCache: a secondary encode failure fails the batch before Redis and keeps memory', async () => {
   const redis = createFakeRedis()
-  const swr = createSwrClient({ redis, memory: { clone: true } })
+  // v8 serialization rejects the secondary page's function.
+  const swr = createTestClient({ redis, memory: true })
   const cache = createSwrPaginatedCache<{ id: number; callback?: () => number }, number>(swr, {
     pageSize: 1,
     prefetchPages: 2,
     pageIndex: (page) => page,
     key: ({ pageIndex: page }) => `clone:p${page}`,
     fetch: async () => [{ id: 1 }, { id: 2, callback: () => 2 }, { id: 3 }],
-    codec: {
-      encode: (page) => Buffer.from(JSON.stringify(page)),
-      decode: (bytes) => JSON.parse(Buffer.from(bytes).toString()),
-    },
   })
   await cache.set(1, { docs: [{ id: 99 }], pageIndex: 1, pageSize: 1 })
 
-  await assert.rejects(() => cache.get(0), { name: 'DataCloneError' })
+  await assert.rejects(() => cache.get(0), { message: /could not be cloned/ })
   assert.equal(await redis.get(lockKey('clone:p0')), COOLDOWN_MARKER)
   for (const page of [0, 2]) assert.equal(await redis.getBuffer(dataKey(`clone:p${page}`)), null)
   let reads = 0
@@ -490,7 +488,7 @@ test('createSwrPaginatedCache: a secondary clone failure fails the batch before 
 test('createSwrPaginatedCache: a throwing key callback for a secondary page fails the batch before Redis and starts a cooldown', async (t) => {
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
-  const swr = createSwrClient({ redis, memory: true })
+  const swr = createTestClient({ redis, memory: true })
 
   const keyError = new Error('secondary key failed')
   const keyFailure = createSwrPaginatedCache(swr, {

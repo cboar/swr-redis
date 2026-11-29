@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { SwrCacheImpl } from '../src/cache.ts'
 import { createClientInternals, type ClientInternals } from '../src/client.ts'
-import type { Envelope } from '../src/codec.ts'
+import type { Envelope } from '../src/envelope.ts'
 import { createEventEmitter } from '../src/events.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import { registerLockCommands } from '../src/lock.ts'
@@ -15,7 +15,7 @@ import type { LruMemory, PendingWrites, ReadGuard } from '../src/memory.ts'
 import { DEFAULTS, resolveClientOptions } from '../src/options.ts'
 import { SwrWriteBatch } from '../src/wrappers.ts'
 import { createFakeRedis } from './fake-redis.ts'
-import { decodeEnvelope, encodeEnvelope } from './helpers/envelope.ts'
+import { decodeEnvelope, encodeEnvelope, testCodec } from './helpers/envelope.ts'
 import { createLruMemory } from './helpers/memory-harness.ts'
 
 // Stale handling: the winner detaches at once, waits up to staleWait, or refreshes inline. A
@@ -201,10 +201,10 @@ async function runOnce(
     const memory = createLruMemory({ maxEntries: 10 })
     const entries = (memory as any).entries as Proc['entries']
     const populate = memory.populate.bind(memory)
-    memory.populate = (guard: ReadGuard | undefined, envelope, now) => {
-      const before = guard && entries.get(guard.key)
+    memory.populate = (guard: ReadGuard, envelope, now) => {
+      const before = entries.get(guard.key)
       populate(guard, envelope, now)
-      if (guard && entries.has(guard.key) && entries.get(guard.key) !== before) {
+      if (entries.has(guard.key) && entries.get(guard.key) !== before) {
         stats.readPopulations++
       }
     }
@@ -229,6 +229,7 @@ async function runOnce(
         fetchTimeout: 3600,
         pollInterval: 0.001,
         ...STALE_HANDLING[stale],
+        codec: testCodec,
         memory: true,
       }),
       emit: createEventEmitter((event) => {

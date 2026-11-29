@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createSwrClient, SwrWriteBatch } from '../../src/index.ts'
+import { SwrWriteBatch } from '../../src/index.ts'
 import { createRedisKeys } from '../../src/keys.ts'
 import { connectRedis, uniquePrefix } from '../helpers/redis.ts'
+import { createTestClient } from '../helpers/client.ts'
 
 test(
   'Integration: ioredis keyPrefix applies to data keys, lock keys, batch commits, and polling',
@@ -17,7 +18,7 @@ test(
     if (!redis) return
 
     const waiting = Promise.withResolvers<void>()
-    const swr = createSwrClient({
+    const swr = createTestClient({
       redis,
       prefix: swrPrefix,
       ttl: 30,
@@ -50,7 +51,7 @@ test(
     assert.ok(nextTtl > 170 && nextTtl <= 180, `Expected ~180s, got ${nextTtl}`)
 
     // `SWR2:?:<ns>:*` matches one namespace's data and lock keys, and no other namespace's.
-    await createSwrClient({ redis, prefix: uniquePrefix('tenant-b') })
+    await createTestClient({ redis, prefix: uniquePrefix('tenant-b') })
       .cache({ key: 'order', fetch: async () => 'other tenant' })
       .get()
     await observer.set(`${keyPrefix}${lockKey('order')}`, 'other-owner', 'PX', 5000)

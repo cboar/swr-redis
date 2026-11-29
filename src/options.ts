@@ -37,7 +37,8 @@ export const POLL_JITTER = 0.3
 export interface ResolvedClientOptions {
   readonly prefix: string
   readonly runtime: SwrRuntime
-  readonly codec: SwrCodec<any>
+  readonly codec: SwrCodec<unknown>
+  readonly valueMode: SwrValueMode
   readonly memory?: ResolvedMemory
   readonly failureStrategy: SwrFailureStrategy
   // Kept unmerged so each cache resolves overrides together.
@@ -58,7 +59,6 @@ export interface ResolvedCacheOptions<T, Context> {
   readonly compression: ResolvedCompression
   readonly isFatal?: (err: unknown) => boolean
   readonly codec: SwrCodec<T>
-  readonly valueMode: SwrValueMode
   readonly memoryEnabled: boolean
 }
 
@@ -69,7 +69,14 @@ export type ResolvedCompression = Required<Exclude<SwrCompressionOption, boolean
 export function resolveClientOptions(
   options: Omit<SwrClientOptions, 'redis' | 'onEvent' | 'waitUntil'>,
 ): ResolvedClientOptions {
-  const { prefix = DEFAULTS.prefix, runtime = DEFAULTS.runtime, memory, codec, ...shared } = options
+  const {
+    prefix = DEFAULTS.prefix,
+    runtime = DEFAULTS.runtime,
+    memory,
+    codec,
+    valueMode = DEFAULTS.valueMode,
+    ...shared
+  } = options
   requireNonEmpty(prefix, 'prefix')
   validateFields(shared)
   // A cache may still override these fields, so only check what the client sets.
@@ -78,6 +85,7 @@ export function resolveClientOptions(
     prefix,
     runtime,
     codec,
+    valueMode,
     memory: resolveMemory(memory),
     failureStrategy: shared.failureStrategy ?? DEFAULTS.failureStrategy,
     shared,
@@ -110,8 +118,8 @@ export function resolveCacheOptions<T, Context>(
     pollIntervalMs: toMs(cache.pollInterval ?? shared.pollInterval ?? DEFAULTS.pollInterval),
     compression: resolveCompression(cache.compression ?? shared.compression),
     isFatal: cache.isFatal ?? shared.isFatal,
-    codec: cache.codec ?? client.codec,
-    valueMode: cache.valueMode ?? shared.valueMode ?? DEFAULTS.valueMode,
+    // The client codec serves every cache, so T can't be checked here.
+    codec: cache.codec ?? (client.codec as SwrCodec<T>),
     memoryEnabled: client.memory !== undefined && cache.memory !== false,
   }
 }

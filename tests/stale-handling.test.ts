@@ -2,7 +2,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import {
-  createSwrClient,
   SwrTimeoutError,
   SwrValidationError,
   type SwrEvent,
@@ -16,6 +15,7 @@ import { holdLock } from './helpers/acquire.ts'
 import { tick, useRedisClock } from './helpers/clock.ts'
 import { gateCommand } from './helpers/command-gate.ts'
 import { encodeEnvelope } from './helpers/envelope.ts'
+import { createTestClient } from './helpers/client.ts'
 
 const { data: dataKey, lock: lockKey } = createRedisKeys(DEFAULTS.prefix)
 
@@ -32,7 +32,7 @@ test(
     let fetchCount = 0
     const bgEntered = Promise.withResolvers<AbortSignal>()
     const bgGate = Promise.withResolvers<void>()
-    const swr = createSwrClient({
+    const swr = createTestClient({
       redis,
       waitUntil: (p) => waitUntilPromises.push(p),
     })
@@ -85,7 +85,7 @@ test(
     const gate = Promise.withResolvers<void>()
     const events: SwrEvent[] = []
     let calls = 0
-    const swr = createSwrClient({ redis, onEvent: (event) => events.push(event) })
+    const swr = createTestClient({ redis, onEvent: (event) => events.push(event) })
     const cache = swr.cache<string>({
       key: 'bg-failure',
       ttl: 5,
@@ -127,7 +127,7 @@ for (const hook of [false, true]) {
       const gate = Promise.withResolvers<void>()
       const tracked: Promise<unknown>[] = []
       let calls = 0
-      const cache = createSwrClient({ redis, runtime: 'serverless' }).cache({
+      const cache = createTestClient({ redis, runtime: 'serverless' }).cache({
         key: 'item',
         ttl: 5,
         fetch: async () => {
@@ -226,7 +226,7 @@ for (const { name, runtime, staleWait, hook, slow, source } of STALE_WAIT_CASES)
     const release = Promise.withResolvers<void>()
     const tracked: Promise<unknown>[] = []
     let calls = 0
-    const swr = createSwrClient({
+    const swr = createTestClient({
       redis,
       runtime,
       memory: true,
@@ -310,7 +310,7 @@ for (const { failure, outcome, isFatal, event } of [
     useRedisClock(t, redis)
     const events: SwrEvent[] = []
     let calls = 0
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       staleWait: 10,
       onEvent: (event) => events.push(event),
@@ -348,7 +348,7 @@ test(
     const release = Promise.withResolvers<void>()
     const waiting = Promise.withResolvers<void>()
     let calls = 0
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       runtime: 'serverless',
       staleWait: 10,
@@ -391,7 +391,7 @@ test(
     const failure = new SwrValidationError('fatal')
     const polls: string[] = []
     let calls = 0
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       runtime: 'serverless',
       staleWait: 10,
@@ -438,7 +438,7 @@ test(
     )
     redis.mgetBuffer = async () => assert.fail('must not poll')
     const events: SwrEvent[] = []
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       staleWait: Infinity,
       onEvent: (event) => events.push(event),
@@ -469,7 +469,7 @@ for (const { name, staleWait, fetchTimeout } of [
       )
       const waiting = Promise.withResolvers<void>()
       const events: SwrEvent[] = []
-      const cache = createSwrClient({
+      const cache = createTestClient({
         redis,
         staleWait,
         fetchTimeout,
@@ -510,7 +510,7 @@ for (const role of ['winner', 'poller'] as const) {
       const waiting = Promise.withResolvers<void>()
       const polls: string[] = []
       let calls = 0
-      const cache = createSwrClient({
+      const cache = createTestClient({
         redis,
         staleWait: role === 'winner' ? 0.5 : 10,
         pollInterval: 0.01,
@@ -559,7 +559,7 @@ test('waitUntil: a per-get hook replaces the client hook for that call', async (
   useRedisClock(t, redis)
   const clientTracked: Promise<unknown>[] = []
   const getTracked: Promise<unknown>[] = []
-  const swr = createSwrClient({ redis, waitUntil: (p) => clientTracked.push(p) })
+  const swr = createTestClient({ redis, waitUntil: (p) => clientTracked.push(p) })
   let version = 0
   const cache = swr.cache({ key: 'per-get-wait-until', ttl: 2, fetch: async () => ++version })
 

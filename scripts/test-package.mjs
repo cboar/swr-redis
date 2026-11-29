@@ -75,7 +75,7 @@ try {
     assert.equal(manifest.main, './dist/index.js')
     assert.equal(manifest.types, './dist/index.d.ts')
     assert.equal(manifest.peerDependencies?.ioredis, '^5.11.1 || ^6.0.0')
-    assert.equal(manifest.peerDependencies?.bson, '^6.10.4 || ^7.0.0')
+    assert.equal(manifest.peerDependencies?.bson, undefined)
     assert.equal(manifest.dependencies?.bson, undefined)
     assert.equal(manifest.sideEffects, false)
     for (const entry of Object.values(manifest.exports)) {

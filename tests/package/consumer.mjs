@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { ObjectId } from 'bson'
 import { Redis } from 'ioredis'
 import * as api from 'swr-redis'
+import { bsonCodec } from 'swr-redis/codecs/bson'
+import { v8Codec } from 'swr-redis/codecs/v8'
 import * as pagination from 'swr-redis/pagination'
 const { createFakeRedis } = await import(process.argv[2])
 
@@ -23,7 +24,7 @@ assert.deepEqual(Object.keys(pagination).sort(), ['createSwrPaginatedCache'].sor
 
 const realRedis = new Redis({ lazyConnect: true, retryStrategy: () => null })
 try {
-  await api.createSwrClient({ redis: realRedis }).drain()
+  await api.createSwrClient({ redis: realRedis, codec: v8Codec() }).drain()
 } finally {
   realRedis.disconnect()
 }
@@ -32,20 +33,22 @@ let calls = 0
 const events = []
 const swr = api.createSwrClient({
   redis: createFakeRedis(),
+  codec: v8Codec(),
   memory: true,
   onEvent: (e) => events.push(e),
 })
 // The MongoDB driver loads BSON through its CommonJS entry point.
-const { ObjectId: DriverObjectId } = createRequire(import.meta.url)('bson')
+const { BSON, ObjectId: DriverObjectId } = createRequire(import.meta.url)('bson')
 const id = new DriverObjectId()
 const documents = swr.cache({
   key: 'document',
+  codec: bsonCodec({ BSON }),
   memory: false,
   fetch: async () => assert.fail('expected a Redis hit'),
 })
 await documents.set(undefined, { _id: id })
 const document = await documents.get()
-assert.ok(document._id instanceof ObjectId)
+assert.ok(document._id instanceof DriverObjectId)
 assert.ok(document._id.equals(id))
 assert.ok(id.equals(document._id))
 

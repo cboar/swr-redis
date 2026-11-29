@@ -11,6 +11,17 @@ const FORMAT = {
 
 /** MessagePack via `msgpackr`, preserving most JS values. Requires the `msgpackr` package. */
 export function msgpackrCodec(): SwrCodec<any> {
-  const packr = new Packr(FORMAT)
-  return { encode: (value) => packr.pack(value), decode: (bytes) => packr.unpack(bytes) }
+  // Not part of FORMAT: it changes neither the stored bytes nor decoded types; copied binary
+  // fields just don't keep a large input alive.
+  const packr = new Packr({ ...FORMAT, copyBuffers: true })
+  return {
+    encode: (value) => packr.pack(value),
+    // unpack returns binary fields as Buffers only for a Buffer input.
+    decode: (bytes) =>
+      packr.unpack(
+        Buffer.isBuffer(bytes)
+          ? bytes
+          : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+      ),
+  }
 }

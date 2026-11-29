@@ -1,10 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createSwrClient, SwrNoCache } from '../src/index.ts'
+import { SwrNoCache } from '../src/index.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import { DEFAULTS } from '../src/options.ts'
 import { createFakeRedis } from './fake-redis.ts'
 import { useRedisClock } from './helpers/clock.ts'
+import { createTestClient } from './helpers/client.ts'
 
 const { data: dataKey, lock: lockKey } = createRedisKeys(DEFAULTS.prefix)
 
@@ -14,7 +15,8 @@ test(
   async (t) => {
     const redis = createFakeRedis(1000)
     useRedisClock(t, redis)
-    const swr = createSwrClient({ redis, memory: true })
+    // Other modes round-trip SwrNoCache values through the codec.
+    const swr = createTestClient({ redis, memory: true, valueMode: 'original' })
     const samples: unknown[] = [{ ok: false, reason: 'rate-limited' }, null, undefined, 0]
     let fetches = 0
     const cache = swr.cache<unknown, number>({
@@ -48,7 +50,7 @@ test(
     const redis = createFakeRedis(1000)
     useRedisClock(t, redis)
     const waiting = Promise.withResolvers<void>()
-    const swr = createSwrClient({
+    const swr = createTestClient({
       redis,
       ttl: 10,
       pollInterval: 0.005,
@@ -108,7 +110,7 @@ for (const stale of ['detached', 'inline', 'inline with waiter'] as const) {
       const waiting = new Promise<void>((resolve) => {
         waiterStarted = resolve
       })
-      const swr = createSwrClient({
+      const swr = createTestClient({
         redis,
         memory: true,
         ttl: 1,
