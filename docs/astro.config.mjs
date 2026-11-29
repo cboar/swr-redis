@@ -22,6 +22,7 @@ export default defineConfig({
       },
       sidebar: [
         { label: 'Getting started', slug: 'index' },
+        { label: 'Codecs', slug: 'codecs' },
         { label: 'Configuration', slug: 'configuration' },
         { label: 'Fetch results', slug: 'fetch-results' },
         { label: 'Pagination', slug: 'pagination' },

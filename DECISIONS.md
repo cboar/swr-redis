@@ -89,9 +89,9 @@ header.
 
 An expired stale snapshot is never served: if a snapshot expires before a call
 returns it, the call falls back to the cold-miss or error path. Without a usable
-snapshot, decode, decompression, and memory-clone errors for known envelope
-formats throw instead of refetching so a codec mismatch or corrupt entry cannot
-trigger a fetch storm.
+snapshot, decode and decompression errors for known envelope formats throw
+instead of refetching so a codec mismatch or corrupt entry cannot trigger a
+fetch storm.
 
 Direct fallback fetches under `availability` skip all cache writes because they
 hold no lock. Because nothing is cached, the last attached caller to leave
@@ -109,3 +109,13 @@ memory entry so the next read goes to Redis: client replies alone cannot
 establish which value Redis kept. Even a commit that reports a lost lock is
 uncertain, because a lost reply followed by a resend can apply the write on the
 first attempt before the retry finds the lock gone.
+
+## Codecs
+
+`codec` is required: a default couldn't be tree-shaken, and the right format
+depends on who reads the entries. Breaking a built-in codec's output needs a new
+key prefix (currently `SWR2`).
+
+`valueMode` is client-only because all caches on a client share one memory LRU;
+making it per-cache would let an `'original'` write expose un-decoded values to
+a cache expecting `'decoded'`.

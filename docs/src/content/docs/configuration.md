@@ -1,6 +1,6 @@
 ---
 title: Configure clients and caches
-description: Option defaults and scopes, dynamic TTLs, the in-memory LRU cache, and advanced tuning for locks, codecs, compression, and ioredis timeouts.
+description: Option defaults and scopes, dynamic TTLs, the in-memory LRU cache, and advanced tuning for locks and ioredis timeouts.
 ---
 
 Set shared defaults on `createSwrClient` and override them per cache on
@@ -25,11 +25,12 @@ Durations are in seconds.
 | `fetchTimeout` | Client, cache | Seconds a single `fetch` call may run; also bounds how long waiters wait. Default: `30`. |
 | `failureCooldown` | Client, cache | Seconds a key rests after a fetch fails or times out (`0` disables). Default: `1`. |
 | `failureStrategy` | Client, cache | Behavior on Redis errors when no stale value is available: `'availability'` or `'protect-source'`. Default: `'availability'`. |
-| `memory` | Client, cache, `get()` | Process-local LRU cache. Enable on the client with `true` or `{ maxEntries, maxTtl, clone }`; pass `false` on a cache or `get()` to opt out. Default: `false`. |
+| `memory` | Client, cache, `get()` | Process-local LRU cache. Enable on the client with `true` or `{ maxEntries, maxTtl }`; pass `false` on a cache or `get()` to opt out. Default: `false`. |
 | `signal` | `get()` | Cancels this call (checked between steps) without aborting a shared refresh (a direct fallback fetch under `'availability'` aborts once its last caller leaves). Pass `AbortSignal.timeout(ms)` for a request deadline. |
 | `name` | Cache | Low-cardinality label reported as `event.cache`. |
-| `codec` | Client, cache | Serializer: `{ encode, decode }`. Default: BSON. |
-| `compression` | Client, cache | zlib settings: `true`, `false`, or `{ level, minBytes }`. Default: `{ level: 1, minBytes: 256 }`. |
+| `codec` | Client, cache | Required on the client. Serializer (`{ encode, decode }`); caches can override it. See [codecs](/swr-redis/codecs/). |
+| `valueMode` | Client | How values reach callers: `'decoded'` (every value passes through the codec so fetches, memory hits, and Redis hits return the same types; memory hits share one object) or `'original'` (fetches and memory hits return the fetched object itself; fastest, but Redis hits can differ). Default: `'decoded'`. |
+| `compression` | Client, cache | zlib settings: `true`, `false`, or `{ level, minBytes }`. Default: `{ level: 1, minBytes: 256 }`. See [compression](/swr-redis/codecs/#compression). |
 | `lockTtl` | Client, cache | Fetch lock TTL, renewed while `fetch` runs; controls crash detection. Default: `3`. |
 | `pollInterval` | Client, cache | Base interval between poll checks while waiting, plus up to 30% jitter. Default: `0.08`. |
 | `isFatal` | Client, cache | Predicate marking fetch errors that should throw to a waiting caller instead of falling back to stale data. |
@@ -66,11 +67,11 @@ call with `memory: false`.
 ```ts
 const swrWithMemory = createSwrClient({
   redis,
+  codec: msgpackrCodec(),
   prefix: 'my-app:prod',
   memory: {
     maxEntries: 2_000,
     maxTtl: 30,
-    clone: false,
   },
 })
 
@@ -88,10 +89,11 @@ const userFromRedis = await userCache.get('u_123', { memory: false })
 - **Invalidation.** Each client instance has its own memory cache. An
   invalidation elsewhere can leave a local copy readable until its freshness
   or memory TTL expires.
-- **Values.** Treat cached objects as immutable with the default `clone: false`.
-  Use `clone: true` for values supported by `structuredClone`. Cloning can
-  change types such as `Buffer`, `ObjectId`, and custom classes. Memory serves
-  values directly, so your codec should preserve them on a round trip.
+- **Values.** Memory hits share one object, so treat cached objects as
+  immutable. With the default `valueMode: 'decoded'`, fetches and memory hits
+  return codec-decoded values so they match Redis hits. Set
+  `valueMode: 'original'` to return the fetched object itself on fetches and
+  memory hits for maximum speed when types don't need to match across sources.
 
 ## Advanced
 
@@ -109,51 +111,6 @@ sources, or set `0` to disable it.
 automatically until `fetch` settles or `fetchTimeout` fires). A longer
 `pollInterval` reduces Redis reads at the cost of extra wait latency.
 
-### Serialization and compression
-
-The default codec uses your application's `bson` peer dependency. It preserves
-`Date`, `Buffer`, arrays, and top-level `null` or `undefined`. To round-trip
-BSON types such as `ObjectId`, match the BSON major used by the code that
-creates them (BSON 6.10.4 or later in the 6.x line for MongoDB driver 6,
-BSON 7.x for driver 7).
-
-Compare IDs with `id.equals(otherId)`. The MongoDB driver and the default
-codec can load different `ObjectId` constructors through BSON's CommonJS and
-ESM entry points. If your code relies on `instanceof mongodb.ObjectId`,
-configure a codec that uses `BSON.serialize` and `BSON.deserialize` from
-`mongodb`.
-
-For other types such as `Map` or `bigint`, provide a `SwrCodec<T>` on a cache
-or `SwrCodec<unknown>` on the client:
-
-```ts
-import type { SwrCodec } from 'swr-redis'
-
-const countsCodec: SwrCodec<Map<string, number>> = {
-  encode: (counts) => Buffer.from(JSON.stringify([...counts])),
-  decode: (bytes) => new Map(JSON.parse(Buffer.from(bytes).toString())),
-}
-
-const featureCounts = swr.cache({
-  key: 'feature-counts:v1',
-  codec: countsCodec,
-  compression: { level: 3, minBytes: 512 },
-  fetch: () => db.loadFeatureCounts(),
-})
-```
-
-Payloads of 256 bytes or more are zlib-compressed at level `1` by default. Pass
-`compression: false` or `level: 0` to disable compression, or `{ level, minBytes }`
-to tune it (`level` `0`–`9`).
-
-Compression settings can be changed safely without invalidating existing keys.
-Changing a `codec` cannot decode old entries, so bump a version segment in your
-key. Decode and decompression errors on a known format throw under both failure
-strategies without triggering a new fetch, unless a caller holding an unexpired
-stale value can fall back to it (reported via a `stale_fallback` event). Entries
-written in an unknown or unsupported format are treated as misses instead and
-emit an `unreadable_entry` warning.
-
 ### Set ioredis command timeouts
 
 Configure `commandTimeout` (in milliseconds) and `maxRetriesPerRequest` on your
@@ -167,11 +124,16 @@ and create a second client sharing the same `prefix`:
 
 ```ts
 const fastRedis = new Redis({ host: '127.0.0.1', port: 6379, commandTimeout: 2_000 })
-const fastSwr = createSwrClient({ redis: fastRedis, prefix: 'my-app:prod' })
+const fastSwr = createSwrClient({
+  redis: fastRedis,
+  codec: msgpackrCodec(),
+  prefix: 'my-app:prod',
+})
 
 const largePayloadRedis = fastRedis.duplicate({ commandTimeout: 10_000 })
 const largePayloadSwr = createSwrClient({
   redis: largePayloadRedis,
+  codec: msgpackrCodec(),
   prefix: 'my-app:prod',
 })
 ```

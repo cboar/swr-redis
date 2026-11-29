@@ -16,11 +16,13 @@ of querying your database in parallel.
 ## Install
 
 ```sh
-npm install swr-redis ioredis bson@7
+npm install swr-redis ioredis
 ```
 
-If you use MongoDB driver 6, install `bson@6` in that command. BSON values
-such as `ObjectId` must come from the same BSON major as the default codec.
+The examples below use `msgpackrCodec()`, which also requires `msgpackr`
+(`npm install msgpackr`, optional peer `^2.1.4`). See
+[codecs](/swr-redis/codecs/) for zero-dependency and MongoDB
+options.
 
 The package is ESM-only, requires Node.js 24 or newer, and supports `ioredis`
 `^5.11.1 || ^6.0.0`. It works with standalone Redis and Redis Sentinel. Redis
@@ -34,21 +36,23 @@ Create one per connection and prefix.
 ```ts
 import { Redis } from 'ioredis'
 import { createSwrClient } from 'swr-redis'
+import { msgpackrCodec } from 'swr-redis/codecs/msgpackr'
 
 const redis = new Redis(process.env.REDIS_URL!)
 
 const swr = createSwrClient({
   redis,
+  codec: msgpackrCodec(),
   prefix: 'my-app:prod',
   ttl: 120,
   stale: 480,
 })
 ```
 
-`prefix` namespaces every key the client writes; use a distinct prefix per
-application and environment sharing a Redis server. Entries stay fresh for `ttl`
-seconds and can be served stale for `stale` seconds after that (default
-`({ ttl }) => ttl * 4`).
+`codec` serializes cached values (caches can override it). `prefix` namespaces
+every key the client writes; use a distinct prefix per application and
+environment sharing a Redis server. Entries stay fresh for `ttl` seconds and can
+be served stale for `stale` seconds after that (default `({ ttl }) => ttl * 4`).
 
 The client does not open or close `redis`. Close the connection when your
 application shuts down.
@@ -169,8 +173,10 @@ await swr.invalidateKeys([userCache.key('u_123'), userCache.key('u_456')])
 
 ## Next steps
 
+- [Codecs](/swr-redis/codecs/) — built-in codecs (`msgpackr`, `v8`, `bson`,
+  `json`), custom `SwrCodec`, and compression.
 - [Configuration](/swr-redis/configuration/) — option defaults, dynamic
-  TTLs, in-memory caching, codecs, compression, and timeouts.
+  TTLs, in-memory caching, and timeouts.
 - [Fetch results](/swr-redis/fetch-results/) — skip caching a result or
   write related keys together.
 - [Pagination](/swr-redis/pagination/) — cache offset-paginated queries

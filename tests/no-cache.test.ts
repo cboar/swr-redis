@@ -15,7 +15,7 @@ test(
   async (t) => {
     const redis = createFakeRedis(1000)
     useRedisClock(t, redis)
-    // Other modes round-trip SwrNoCache values through the codec.
+    // 'decoded' round-trips SwrNoCache values through the codec.
     const swr = createTestClient({ redis, memory: true, valueMode: 'original' })
     const samples: unknown[] = [{ ok: false, reason: 'rate-limited' }, null, undefined, 0]
     let fetches = 0
