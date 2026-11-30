@@ -18,6 +18,7 @@ import {
   type SwrTtlInput,
   type SwrTtlOption,
   type SwrGenericCodec,
+  type SwrValueMode,
   type SwrCodec,
   type SwrEvent,
   type SwrFetchResult,
@@ -29,7 +30,11 @@ import {
   type SwrPaginatedPage,
   type SwrPaginationRange,
 } from '../../src/pagination/index.ts'
+import { bsonCodec } from '../../src/codecs/bson.ts'
+import { jsonCodec } from '../../src/codecs/json.ts'
+import { msgpackrCodec } from '../../src/codecs/msgpackr.ts'
 import { v8Codec } from '../../src/codecs/v8.ts'
+import { BSON } from 'bson'
 import type { Redis } from 'ioredis'
 
 declare const redis: Redis
@@ -119,6 +124,32 @@ expectType<SwrCache<number, void>>(swr.cache({ key: 'any-codec', codec, fetch: a
 declare const bytes: Uint8Array
 // @ts-expect-error A direct decode returns unknown, not any.
 codec.decode(bytes).length
+// @ts-expect-error codec is required.
+createSwrClient({ redis })
+for (const builtIn of [
+  msgpackrCodec(),
+  v8Codec(),
+  bsonCodec({ BSON }),
+  bsonCodec({
+    BSON,
+    from: { bsonOptions: { promoteLongs: false } },
+    deserialize: { promoteBuffers: true },
+  }),
+  jsonCodec({ replacer: (_key, value) => value, reviver: (_key, value) => value }),
+]) {
+  const client = createSwrClient({ redis, codec: builtIn })
+  expectType<SwrCache<Date, void>>(
+    client.cache({ key: 'built-in', codec: builtIn, fetch: async () => new Date() }),
+  )
+}
+
+// valueMode is client-only because caches on a client share memory.
+const valueMode: SwrValueMode = 'original'
+createSwrClient({ redis, codec, valueMode })
+// @ts-expect-error valueMode is not a cache option.
+swr.cache({ key: 'k', valueMode, fetch: async () => 'ok' })
+// @ts-expect-error valueMode is not a per-call option.
+settingsCache.get(undefined, { valueMode })
 
 // Client-only options: onEvent and memory config; caches and requests may only opt out.
 createSwrClient({
@@ -342,8 +373,8 @@ swr.cache<string>({
   // @ts-expect-error SwrWriteBatch<number> cannot satisfy a string cache.
   fetch: async () => new SwrWriteBatch({ primary: 123 }),
 })
-// Secondary writes accept any value codec through `encode` contravariance; the pairing with
-// `value` is not type-checked. Client-level codecs still reject narrow codecs (see above).
+// Secondary writes accept any value codec; the pairing with `value` is not type-checked.
+// Client-level codecs still reject narrow codecs (see above).
 const writes: SwrCacheWrite[] = [
   { key: 'map', value: new Map([['a', 1]]), codec: mapCodec },
   { key: 'label', value: 'heading', codec: stringCodec },

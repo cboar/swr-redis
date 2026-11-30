@@ -11,19 +11,26 @@ import {
   type SwrFetchResult,
   type SwrRuntime,
   type SwrTimeoutPhase,
+  type SwrValueMode,
   type SwrWriteBatchInput,
 } from 'swr-redis'
+import { bsonCodec } from 'swr-redis/codecs/bson'
+import { jsonCodec } from 'swr-redis/codecs/json'
+import { msgpackrCodec } from 'swr-redis/codecs/msgpackr'
 import { v8Codec } from 'swr-redis/codecs/v8'
+import { BSON } from 'bson'
 import { createSwrPaginatedCache, type SwrPaginatedPage } from 'swr-redis/pagination'
 import { Redis } from 'ioredis'
 
 const redis = new Redis({ lazyConnect: true })
 const runtime: SwrRuntime = 'serverless'
 const phase: SwrTimeoutPhase = 'wait'
+const valueMode: SwrValueMode = 'decoded'
 const codec: SwrGenericCodec = v8Codec()
 const swr = createSwrClient({
   redis,
   codec,
+  valueMode,
   runtime,
   fetchTimeout: 7,
   staleWait: 0.15,
@@ -126,6 +133,8 @@ const paginated: SwrCache<
 })
 const pageRes: Promise<SwrPaginatedPage<{ id: string }>> = paginated.get({ page: 0 })
 
+const builtInCodecs: SwrGenericCodec[] = [msgpackrCodec(), bsonCodec({ BSON }), jsonCodec()]
+
 void metaCheck
 void phase
 void res
@@ -136,3 +145,4 @@ void plainBatchLikeRes
 void batchRes
 void wrappedValueRes
 void pageRes
+void builtInCodecs

@@ -3,6 +3,8 @@ import { createRequire } from 'node:module'
 import { Redis } from 'ioredis'
 import * as api from 'swr-redis'
 import { bsonCodec } from 'swr-redis/codecs/bson'
+import { jsonCodec } from 'swr-redis/codecs/json'
+import { msgpackrCodec } from 'swr-redis/codecs/msgpackr'
 import { v8Codec } from 'swr-redis/codecs/v8'
 import * as pagination from 'swr-redis/pagination'
 const { createFakeRedis } = await import(process.argv[2])
@@ -51,6 +53,20 @@ const document = await documents.get()
 assert.ok(document._id instanceof DriverObjectId)
 assert.ok(document._id.equals(id))
 assert.ok(id.equals(document._id))
+
+for (const [name, codec, value] of [
+  ['json', jsonCodec(), { list: [1, 'two', null] }],
+  ['msgpackr', msgpackrCodec(), { map: new Map([[1, 'one']]), big: 2n ** 60n }],
+]) {
+  const cache = swr.cache({
+    key: `codec:${name}`,
+    codec,
+    memory: false,
+    fetch: async () => assert.fail('expected a Redis hit'),
+  })
+  await cache.set(undefined, value)
+  assert.deepEqual(await cache.get(), value)
+}
 
 const ttlInputs = []
 const doubleCache = swr.cache({

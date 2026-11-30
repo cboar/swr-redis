@@ -7,6 +7,7 @@ import { createRedisKeys } from '../src/keys.ts'
 import { COOLDOWN_MARKER } from '../src/lock.ts'
 import { DEFAULTS } from '../src/options.ts'
 import { useRedisClock } from './helpers/clock.ts'
+import { testCodec } from './helpers/envelope.ts'
 import { createTestClient } from './helpers/client.ts'
 
 const { data: dataKey, lock: lockKey } = createRedisKeys(DEFAULTS.prefix)
@@ -461,20 +462,32 @@ test('createSwrPaginatedCache: overwrites fresh and stale secondary pages in Red
 
 test('createSwrPaginatedCache: a secondary encode failure fails the batch before Redis and keeps memory', async () => {
   const redis = createFakeRedis()
-  // v8 serialization rejects the secondary page's function.
   const swr = createTestClient({ redis, memory: true })
-  const cache = createSwrPaginatedCache<{ id: number; callback?: () => number }, number>(swr, {
+  type Item = { id: number; reject?: true }
+  const rejection = new Error('Cannot encode')
+  const codec: SwrCodec<SwrPaginatedPage<Item>> = {
+    encode: (page) => {
+      if (page.docs.some((item) => item.reject)) throw rejection
+      return testCodec.encode(page)
+    },
+    decode: (bytes) => testCodec.decode(bytes),
+  }
+  const cache = createSwrPaginatedCache<Item, number>(swr, {
     pageSize: 1,
     prefetchPages: 2,
+    codec,
     pageIndex: (page) => page,
-    key: ({ pageIndex: page }) => `clone:p${page}`,
-    fetch: async () => [{ id: 1 }, { id: 2, callback: () => 2 }, { id: 3 }],
+    key: ({ pageIndex: page }) => `rejects:p${page}`,
+    fetch: async () => [{ id: 1 }, { id: 2, reject: true }, { id: 3 }],
   })
   await cache.set(1, { docs: [{ id: 99 }], pageIndex: 1, pageSize: 1 })
 
-  await assert.rejects(() => cache.get(0), { message: /could not be cloned/ })
-  assert.equal(await redis.get(lockKey('clone:p0')), COOLDOWN_MARKER)
-  for (const page of [0, 2]) assert.equal(await redis.getBuffer(dataKey(`clone:p${page}`)), null)
+  await assert.rejects(
+    () => cache.get(0),
+    (err) => err === rejection,
+  )
+  assert.equal(await redis.get(lockKey('rejects:p0')), COOLDOWN_MARKER)
+  for (const page of [0, 2]) assert.equal(await redis.getBuffer(dataKey(`rejects:p${page}`)), null)
   let reads = 0
   const getBuffer = redis.getBuffer.bind(redis)
   redis.getBuffer = async (key) => {

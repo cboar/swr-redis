@@ -1,9 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { BSON, ObjectId } from 'bson'
-import { SwrWriteBatch, type SwrCodec, type SwrEvent } from '../src/index.ts'
+import { SwrNoCache, SwrWriteBatch, type SwrCodec, type SwrEvent } from '../src/index.ts'
 import { ENVELOPE_HEADER_SIZE, readEnvelopeHeader } from '../src/envelope.ts'
-import { bsonCodec } from '../src/codecs/bson.ts'
+import { bsonCodec, type BsonModule, type BsonTypeOptions } from '../src/codecs/bson.ts'
+import { jsonCodec } from '../src/codecs/json.ts'
+import { msgpackrCodec } from '../src/codecs/msgpackr.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import { COOLDOWN_MARKER } from '../src/lock.ts'
 import { DEFAULTS } from '../src/options.ts'
@@ -58,6 +60,139 @@ test('BSON codec preserves documented data types through Redis with memory bypas
     assert.equal(await emptyCache.get(), empty)
     assert.equal(emptyCalls, 1)
   }
+})
+
+test('msgpackr codec round-trips through Redis and decodes Buffers from non-Buffer views', async () => {
+  const value = { map: new Map([[1, 'one']]), big: 2n ** 60n, data: Buffer.from('hello') }
+  const codec = msgpackrCodec()
+  let calls = 0
+  const cache = createTestClient({ redis: createFakeRedis(), codec, memory: false }).cache({
+    key: 'msgpackr',
+    fetch: async () => {
+      calls++
+      return value
+    },
+  })
+  await cache.get()
+  const hit = await cache.get()
+  assert.equal(calls, 1)
+  assert.deepEqual(hit, value)
+  assert.ok(Buffer.isBuffer(hit.data))
+
+  const bytes = codec.encode(value)
+  const padded = new Uint8Array(bytes.byteLength + 2)
+  padded.set(bytes, 2)
+  const decoded = msgpackrCodec().decode<typeof value>(padded.subarray(2))
+  assert.deepEqual(decoded, value)
+  assert.ok(Buffer.isBuffer(decoded.data))
+})
+
+test('JSON codec preserves top-level undefined through Redis and passes replacer and reviver', async () => {
+  let calls = 0
+  const cache = createTestClient({
+    redis: createFakeRedis(),
+    codec: jsonCodec(),
+    memory: false,
+  }).cache({
+    key: 'empty',
+    fetch: async () => {
+      calls++
+      return undefined
+    },
+  })
+  assert.equal(await cache.get(), undefined)
+  assert.equal(await cache.get(), undefined)
+  assert.equal(calls, 1)
+
+  const custom = jsonCodec({
+    replacer: (key, value) => (key === 'secret' ? undefined : value),
+    reviver: (key, value) => (key === 'at' ? new Date(value as string) : value),
+  })
+  assert.deepEqual(
+    custom.decode(custom.encode({ at: new Date('2026-01-01T00:00:00Z'), secret: 'hidden' })),
+    { at: new Date('2026-01-01T00:00:00Z') },
+  )
+})
+
+test('BSON codec takes type options from `from`, lets `deserialize` override them, and defaults to none', () => {
+  let seen: BsonTypeOptions | undefined
+  const BSON: BsonModule = {
+    serialize: () => new Uint8Array(0),
+    deserialize: (_bytes, options) => {
+      seen = options
+      return { v: undefined }
+    },
+  }
+  const inherited: BsonTypeOptions = {
+    promoteLongs: false,
+    promoteValues: false,
+    promoteBuffers: true,
+    useBigInt64: true,
+    bsonRegExp: true,
+  }
+  const bytes = new Uint8Array(0)
+  const from = { bsonOptions: { ...inherited, ignoreUndefined: true } }
+  bsonCodec({ BSON, from }).decode(bytes)
+  assert.deepEqual(seen, inherited)
+  bsonCodec({
+    BSON,
+    from,
+    deserialize: { promoteLongs: true, useBigInt64: false },
+  }).decode(bytes)
+  assert.deepEqual(seen, { ...inherited, promoteLongs: true, useBigInt64: false })
+  bsonCodec({ BSON }).decode(bytes)
+  assert.deepEqual(seen, {})
+})
+
+test("Value modes: 'decoded' returns codec output on every path, 'original' returns the fetched object", async () => {
+  const at = new Date('2026-01-01T00:00:00Z')
+  let decodes = 0
+  const json = jsonCodec()
+  const codec: SwrCodec<unknown> = {
+    encode: json.encode,
+    decode: (bytes) => {
+      decodes++
+      return json.decode(bytes)
+    },
+  }
+
+  const redis = createFakeRedis()
+  const decoded = createTestClient({ redis, codec, memory: true })
+  const cache = decoded.cache({ key: 'dated', fetch: async () => ({ at }) })
+  const decodedValue = { at: at.toISOString() }
+  for (const [source, options] of [
+    ['fetch', {}],
+    ['memory', {}],
+    ['redis', { memory: false }],
+  ] as const) {
+    const result = await cache.getWithMeta(undefined, options)
+    assert.equal(result.source, source)
+    assert.deepEqual(result.value, decodedValue, source)
+  }
+  const noCache = decoded.cache({ key: 'skip', fetch: async () => new SwrNoCache({ at }) })
+  assert.deepEqual(await noCache.get(), decodedValue)
+
+  const down = createFakeRedis()
+  down.getBuffer = async () => {
+    throw new Error('Redis down')
+  }
+  const direct = createTestClient({ redis: down, codec, memory: true }).cache({
+    key: 'dated',
+    fetch: async () => ({ at }),
+  })
+  assert.deepEqual(await direct.getWithMeta(), { value: decodedValue, source: 'direct' })
+
+  decodes = 0
+  const fetched = { at }
+  const original = createTestClient({
+    redis: createFakeRedis(),
+    codec,
+    memory: true,
+    valueMode: 'original',
+  }).cache({ key: 'dated', fetch: async () => fetched })
+  assert.equal(await original.get(), fetched)
+  assert.equal(await original.get(), fetched)
+  assert.equal(decodes, 0)
 })
 
 test('Envelope header v1: fixed field offsets, compression by payload size, and readers skip what they may ignore', () => {
@@ -176,14 +311,10 @@ test('Custom codec handles empty payloads and nonzero-offset Uint8Array views cl
   )
 })
 
-test('Codecs: a cache codec overrides the client codec, which overrides BSON', async () => {
-  const jsonCodec: SwrCodec<unknown> = {
-    encode: (v) => Buffer.from(JSON.stringify(v ?? null)),
-    decode: (b) => JSON.parse(Buffer.from(b).toString()),
-  }
+test('Codecs: a cache codec overrides the client codec', async () => {
   const redis = createFakeRedis()
   const { data: dataKey } = createRedisKeys(DEFAULTS.prefix)
-  const swr = createTestClient({ redis, codec: jsonCodec, compression: false })
+  const swr = createTestClient({ redis, codec: jsonCodec(), compression: false })
   const defaultCache = swr.cache<{ text: string }>({
     key: 'json',
     fetch: async () => ({ text: 'hello' }),

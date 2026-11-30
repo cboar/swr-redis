@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
-import { SwrRedisError, SwrTimeoutError, type SwrEvent } from '../src/index.ts'
+import { SwrRedisError, SwrTimeoutError, type SwrCodec, type SwrEvent } from '../src/index.ts'
 import { COOLDOWN_MARKER, registerLockCommands } from '../src/lock.ts'
 import { failAcquire, interceptAcquire, type Acquire } from './helpers/acquire.ts'
 import { createRedisKeys } from '../src/keys.ts'
@@ -1191,6 +1191,43 @@ for (const outcome of ['resolves', 'rejects', 'times out'] as const) {
     )
   })
 }
+
+test('Direct fallback: a fetch that resolves after every caller left skips the codec', async () => {
+  const redis = createFakeRedis()
+  redis.getBuffer = async () => {
+    throw new Error('Redis down')
+  }
+  let codecCalls = 0
+  const codec: SwrCodec<string> = {
+    encode: (value) => {
+      codecCalls++
+      return Buffer.from(value)
+    },
+    decode: (bytes) => {
+      codecCalls++
+      return Buffer.from(bytes).toString()
+    },
+  }
+  const result = Promise.withResolvers<string>()
+  let fetches = 0
+  const cache = createTestClient({ redis }).cache({
+    key: 'late-direct',
+    codec,
+    fetch: () => {
+      fetches++
+      return result.promise
+    },
+  })
+  const controller = new AbortController()
+  const pending = cache.get(undefined, { signal: controller.signal })
+  await setImmediate()
+  assert.equal(fetches, 1)
+  controller.abort(new Error('left'))
+  await assert.rejects(pending, { message: 'left' })
+  result.resolve('late')
+  await setImmediate()
+  assert.equal(codecCalls, 0)
+})
 
 test('Direct fallback: the last caller leaving aborts the fetch, and its late failure is not reported and leaves the replacement shared', async (t) => {
   const redis = createFakeRedis(1000)

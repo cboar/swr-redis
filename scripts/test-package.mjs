@@ -22,6 +22,29 @@ const peerTargets = [
   { ioredis: 'ioredis', ioredisMajor: 6, bson: 'bson', bsonMajor: 7 },
 ]
 
+function installPackage(tarballPath, runDir, dependencies) {
+  const installed = join(runDir, 'node_modules', 'swr-redis')
+  mkdirSync(installed, { recursive: true })
+  execFileSync('tar', ['-xzf', tarballPath, '--strip-components=1', '-C', installed])
+  for (const [dependency, source] of dependencies) {
+    symlinkSync(
+      join(root, 'node_modules', source),
+      join(runDir, 'node_modules', dependency),
+      'junction',
+    )
+  }
+  writeFileSync(join(runDir, 'package.json'), JSON.stringify({ type: 'module' }))
+  return installed
+}
+
+function runConsumer(runDir, file) {
+  copyFileSync(join(root, 'tests/package', file), join(runDir, file))
+  execFileSync(process.execPath, [file, pathToFileURL(join(root, 'tests/fake-redis.ts')).href], {
+    cwd: runDir,
+    stdio: 'inherit',
+  })
+}
+
 function installedVersion(runDir, name, major) {
   const { version } = JSON.parse(
     readFileSync(join(runDir, 'node_modules', name, 'package.json'), 'utf8'),
@@ -40,21 +63,12 @@ try {
 
   for (const target of peerTargets) {
     const runDir = join(temporary, `consumer-${target.ioredis}`)
-    const installed = join(runDir, 'node_modules', 'swr-redis')
-    mkdirSync(installed, { recursive: true })
-    execFileSync('tar', ['-xzf', tarballPath, '--strip-components=1', '-C', installed])
-
-    for (const [dependency, source] of [
+    const installed = installPackage(tarballPath, runDir, [
       ['bson', target.bson],
       ['ioredis', target.ioredis],
+      ['msgpackr', 'msgpackr'],
       ['@types', '@types'],
-    ]) {
-      symlinkSync(
-        join(root, 'node_modules', source),
-        join(runDir, 'node_modules', dependency),
-        'junction',
-      )
-    }
+    ])
     const ioredisVersion = installedVersion(runDir, 'ioredis', target.ioredisMajor)
     const bsonVersion = installedVersion(runDir, 'bson', target.bsonMajor)
     testedVersions.push(`ioredis ${ioredisVersion} + bson ${bsonVersion}`)
@@ -64,6 +78,7 @@ try {
     assert.equal(manifest.main, './dist/index.js')
     assert.equal(manifest.types, './dist/index.d.ts')
     assert.equal(manifest.peerDependencies?.ioredis, '^5.11.1 || ^6.0.0')
+    assert.equal(manifest.peerDependenciesMeta?.msgpackr?.optional, true)
     assert.equal(manifest.sideEffects, false)
     for (const entry of Object.values(manifest.exports)) {
       const mapPath = join(installed, `${entry.types}.map`)
@@ -82,13 +97,7 @@ try {
       }
     }
 
-    writeFileSync(join(runDir, 'package.json'), JSON.stringify({ type: 'module' }))
-    copyFileSync(join(root, 'tests/package/consumer.mjs'), join(runDir, 'consumer.mjs'))
-    execFileSync(
-      process.execPath,
-      ['consumer.mjs', pathToFileURL(join(root, 'tests/fake-redis.ts')).href],
-      { cwd: runDir, stdio: 'inherit' },
-    )
+    runConsumer(runDir, 'consumer.mjs')
     copyFileSync(join(root, 'tests/package/consumer.ts'), join(runDir, 'consumer.ts'))
     for (const [moduleKind, resolution] of [
       ['nodenext', 'nodenext'],
@@ -115,6 +124,11 @@ try {
       )
     }
   }
+
+  // The core, v8, and JSON codecs must work without the optional bson and msgpackr peers.
+  const minimalDir = join(temporary, 'consumer-minimal')
+  installPackage(tarballPath, minimalDir, [['ioredis', 'ioredis']])
+  runConsumer(minimalDir, 'minimal-consumer.mjs')
 
   console.log(
     `Packed JavaScript, public exports, and consumer declarations passed (${testedVersions.join(', ')}).`,

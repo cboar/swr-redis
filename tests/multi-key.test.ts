@@ -41,10 +41,12 @@ test('SwrWriteBatch: writes different value types and codecs to different cache 
       encode: (value: string[]) => Buffer.from(value.join(',')),
       decode: (bytes) => Buffer.from(bytes).toString().split(','),
     },
-    fetch: async (category) =>
-      new SwrWriteBatch({
+    fetch: async (category) => {
+      if (category !== 'shoes') throw new Error('related products should have been warmed')
+      return new SwrWriteBatch({
         primary: ['sneaker'],
         secondary: [
+          { key: 'products:related', value: ['boot', 'loafer'] },
           {
             key: counts.key(category),
             value: new Map([['sneaker', 4]]),
@@ -54,10 +56,13 @@ test('SwrWriteBatch: writes different value types and codecs to different cache 
           // lastFetched reads with the client codec, not this cache's.
           { key: lastFetched.key(category), value: redis.getTime(), codec: testCodec },
         ],
-      }),
+      })
+    },
   })
 
   assert.deepEqual(await products.get('shoes'), ['sneaker'])
+  assert.deepEqual(await products.get('related'), ['boot', 'loafer'])
+  assert.deepEqual(await products.get('related', { memory: false }), ['boot', 'loafer'])
   assert.deepEqual(await counts.get('shoes'), new Map([['sneaker', 4]]))
   assert.deepEqual(await counts.get('shoes', { memory: false }), new Map([['sneaker', 4]]))
   assert.equal(await lastFetched.get('shoes', { memory: false }), 1000)

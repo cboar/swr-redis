@@ -10,12 +10,11 @@ import { createTestClient } from './helpers/client.ts'
 const { data: dataKey, lock: lockKey } = createRedisKeys(DEFAULTS.prefix)
 
 test(
-  'SwrNoCache: unwraps values, skips Redis/memory/ttl/codec/refresh, and releases lock',
+  "SwrNoCache: unwraps values, skips Redis/memory/ttl/refresh and, under 'original', the codec, and releases lock",
   { timeout: 5000 },
   async (t) => {
     const redis = createFakeRedis(1000)
     useRedisClock(t, redis)
-    // 'decoded' round-trips SwrNoCache values through the codec.
     const swr = createTestClient({ redis, memory: true, valueMode: 'original' })
     const samples: unknown[] = [{ ok: false, reason: 'rate-limited' }, null, undefined, 0]
     let fetches = 0
