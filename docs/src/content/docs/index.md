@@ -19,10 +19,9 @@ of querying your database in parallel.
 npm install swr-redis ioredis
 ```
 
-The examples below use `msgpackrCodec()`, which also requires `msgpackr`
-(`npm install msgpackr`, optional peer `^2.1.4`). See
-[codecs](/swr-redis/codecs/) for zero-dependency and MongoDB
-options.
+The examples below use `msgpackrCodec()`, which needs the optional peer
+`msgpackr` (`^2.1.4`). Install it with `npm install msgpackr`. See
+[codecs](/swr-redis/codecs/) for zero-dependency and MongoDB options.
 
 The package is ESM-only, requires Node.js 24 or newer, and supports `ioredis`
 `^5.11.1 || ^6.0.0`. It works with standalone Redis and Redis Sentinel. Redis
@@ -49,10 +48,10 @@ const swr = createSwrClient({
 })
 ```
 
-`codec` serializes cached values (caches can override it). `prefix` namespaces
-every key the client writes; use a distinct prefix per application and
-environment sharing a Redis server. Entries stay fresh for `ttl` seconds and can
-be served stale for `stale` seconds after that (default `({ ttl }) => ttl * 4`).
+`codec` serializes cached values. `prefix` namespaces every key the client
+writes. Use a distinct prefix for each application and environment that shares a
+Redis server. Entries stay fresh for `ttl` seconds and can be served stale for
+`stale` seconds after that (default `({ ttl }) => ttl * 4`).
 
 The client does not open or close `redis`. Close the connection when your
 application shuts down.
@@ -173,15 +172,15 @@ await swr.invalidateKeys([userCache.key('u_123'), userCache.key('u_456')])
 
 ## Next steps
 
-- [Codecs](/swr-redis/codecs/) — built-in codecs (`msgpackr`, `v8`, `bson`,
+- [Codecs](/swr-redis/codecs/): built-in codecs (`msgpackr`, `v8`, `bson`,
   `json`), custom `SwrCodec`, and compression.
-- [Configuration](/swr-redis/configuration/) — option defaults, dynamic
+- [Configuration](/swr-redis/configuration/): option defaults, dynamic
   TTLs, in-memory caching, and timeouts.
-- [Fetch results](/swr-redis/fetch-results/) — skip caching a result or
+- [Fetch results](/swr-redis/fetch-results/): skip caching a result or
   write related keys together.
-- [Pagination](/swr-redis/pagination/) — cache offset-paginated queries
+- [Pagination](/swr-redis/pagination/): cache offset-paginated queries
   and prefetch following pages.
-- [Consistency and failures](/swr-redis/consistency/) — stale handling,
+- [Consistency and failures](/swr-redis/consistency/): stale handling,
   timeouts, failure strategies, and write ordering.
-- [Observability and errors](/swr-redis/observability/) — `onEvent`
+- [Observability and errors](/swr-redis/observability/): `onEvent`
   telemetry and typed errors.

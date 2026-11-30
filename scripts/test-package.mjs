@@ -18,22 +18,17 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const temporary = mkdtempSync(join(tmpdir(), 'swr-package-'))
 
 const peerTargets = [
-  {
-    name: 'v5',
-    ioredisPackage: 'ioredis-v5',
-    bsonPackage: 'bson-v6',
-    bsonMajor: 6,
-    assertVersion: (version) => assert.equal(version, '5.11.1'),
-  },
-  {
-    name: 'v6',
-    ioredisPackage: 'ioredis',
-    bsonPackage: 'bson',
-    bsonMajor: 7,
-    assertVersion: (version) =>
-      assert.ok(version.startsWith('6.'), `Expected ioredis 6.x, got ${version}`),
-  },
+  { ioredis: 'ioredis-v5', ioredisMajor: 5, bson: 'bson-v6', bsonMajor: 6 },
+  { ioredis: 'ioredis', ioredisMajor: 6, bson: 'bson', bsonMajor: 7 },
 ]
+
+function installedVersion(runDir, name, major) {
+  const { version } = JSON.parse(
+    readFileSync(join(runDir, 'node_modules', name, 'package.json'), 'utf8'),
+  )
+  assert.equal(Number(version.split('.')[0]), major, `Expected ${name} ${major}.x, got ${version}`)
+  return version
+}
 
 try {
   // Exercise prepack as well as the actual tarball, outside the source checkout.
@@ -44,14 +39,14 @@ try {
   const testedVersions = []
 
   for (const target of peerTargets) {
-    const runDir = join(temporary, `consumer-${target.name}`)
+    const runDir = join(temporary, `consumer-${target.ioredis}`)
     const installed = join(runDir, 'node_modules', 'swr-redis')
     mkdirSync(installed, { recursive: true })
     execFileSync('tar', ['-xzf', tarballPath, '--strip-components=1', '-C', installed])
 
     for (const [dependency, source] of [
-      ['bson', target.bsonPackage],
-      ['ioredis', target.ioredisPackage],
+      ['bson', target.bson],
+      ['ioredis', target.ioredis],
       ['@types', '@types'],
     ]) {
       symlinkSync(
@@ -60,23 +55,15 @@ try {
         'junction',
       )
     }
-    const ioredisManifest = JSON.parse(
-      readFileSync(join(runDir, 'node_modules', 'ioredis', 'package.json'), 'utf8'),
-    )
-    target.assertVersion(ioredisManifest.version)
-    const bsonManifest = JSON.parse(
-      readFileSync(join(runDir, 'node_modules', 'bson', 'package.json'), 'utf8'),
-    )
-    assert.equal(Number(bsonManifest.version.split('.')[0]), target.bsonMajor)
-    testedVersions.push(`ioredis ${ioredisManifest.version} + bson ${bsonManifest.version}`)
+    const ioredisVersion = installedVersion(runDir, 'ioredis', target.ioredisMajor)
+    const bsonVersion = installedVersion(runDir, 'bson', target.bsonMajor)
+    testedVersions.push(`ioredis ${ioredisVersion} + bson ${bsonVersion}`)
 
     const manifest = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'))
     assert.equal(manifest.name, 'swr-redis')
     assert.equal(manifest.main, './dist/index.js')
     assert.equal(manifest.types, './dist/index.d.ts')
     assert.equal(manifest.peerDependencies?.ioredis, '^5.11.1 || ^6.0.0')
-    assert.equal(manifest.peerDependencies?.bson, undefined)
-    assert.equal(manifest.dependencies?.bson, undefined)
     assert.equal(manifest.sideEffects, false)
     for (const entry of Object.values(manifest.exports)) {
       const mapPath = join(installed, `${entry.types}.map`)

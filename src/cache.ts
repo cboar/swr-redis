@@ -60,7 +60,7 @@ type LockAttempt =
   | { status: Exclude<AcquireOutcome, 'acquired'> }
   | { status: 'redis_error'; err: unknown }
 
-// `value` is what the caller receives for a primary write; otherwise it's unused.
+// `value` is returned to the caller for a primary write and ignored for secondary writes.
 type PreparedWrite<V = unknown> = RedisWriteEntry &
   MemoryWrite & { readonly timing: SwrEntryTiming; readonly value: V }
 
@@ -250,7 +250,6 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     const fresh = now < timing.freshUntilMs
     const keep = fresh ? guard : undefined
     const payload = readEnvelopePayload(buf, header)
-    // A decoded value kept in memory must not pin a larger buffer, such as the Redis reply.
     const value = this.options.codec.decode(keep ? ownBytes(payload) : payload)
     const envelope = { value, timing }
     if (keep) this.client.memory.populate(keep, envelope, now)
@@ -553,7 +552,8 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     const outcome = await this.directFetches.run(req.key, req.signal, () =>
       startBoundedFetch(req.key, this.options.fetchTimeoutMs, async (signal) => {
         const value = await this.fetchUncached(req, signal)
-        // A source that ignores the signal can settle late; skip the codec for a discarded result.
+        // A source that ignores the signal can resolve after abort. Skip the codec for that
+        // discarded result.
         signal.throwIfAborted()
         return this.toDelivered(value)
       }),
@@ -682,8 +682,8 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     })
     const dataKey = this.client.keys.data(key)
     const { buffer, payload } = encodeEnvelope(value, timing, codec, this.options.compression)
-    // Decode only a value a caller or memory receives; for `set`, this checks that the codec can
-    // read its own output. A value kept in memory must not pin a larger buffer, such as a slab.
+    // Decode only when a caller or memory uses the value. For `set`, this also checks the codec
+    // can read its own output.
     const decodes = this.client.options.valueMode === 'decoded' && (useMemory || !secondary)
     const delivered = decodes ? codec.decode(useMemory ? ownBytes(payload) : payload) : value
     const envelope = useMemory ? { value: delivered, timing } : undefined
@@ -731,9 +731,8 @@ function fetched<T>(value: T, timing?: SwrEntryTiming): SwrGetResult<T> {
   return timing ? { value, source: 'fetch', timing } : { value, source: 'fetch' }
 }
 
-// Copies a view that would pin a much larger buffer (a codec slab, Node's Buffer pool, or a Redis
-// reply), before decoding a value memory will keep. Buffer#slice doesn't copy, hence the
-// constructor.
+// Copy a view that shares a much larger ArrayBuffer (Node's Buffer pool, a Redis reply, or a
+// reused codec buffer) so memory entries don't keep it alive. Buffer#slice doesn't copy.
 function ownBytes(payload: Uint8Array) {
   return payload.byteLength * 2 < payload.buffer.byteLength ? new Uint8Array(payload) : payload
 }

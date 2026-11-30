@@ -25,11 +25,11 @@ Durations are in seconds.
 | `fetchTimeout` | Client, cache | Seconds a single `fetch` call may run; also bounds how long waiters wait. Default: `30`. |
 | `failureCooldown` | Client, cache | Seconds a key rests after a fetch fails or times out (`0` disables). Default: `1`. |
 | `failureStrategy` | Client, cache | Behavior on Redis errors when no stale value is available: `'availability'` or `'protect-source'`. Default: `'availability'`. |
-| `memory` | Client, cache, `get()` | Process-local LRU cache. Enable on the client with `true` or `{ maxEntries, maxTtl }`; pass `false` on a cache or `get()` to opt out. Default: `false`. |
+| `memory` | Client, cache, `get()` | Process-local LRU cache. Enable on the client with `true` or `{ maxEntries, maxTtl }`. Pass `false` on a cache or `get()` to opt out. Default: `false`. |
 | `signal` | `get()` | Cancels this call (checked between steps) without aborting a shared refresh (a direct fallback fetch under `'availability'` aborts once its last caller leaves). Pass `AbortSignal.timeout(ms)` for a request deadline. |
 | `name` | Cache | Low-cardinality label reported as `event.cache`. |
-| `codec` | Client, cache | Required on the client. Serializer (`{ encode, decode }`); caches can override it. See [codecs](/swr-redis/codecs/). |
-| `valueMode` | Client | How values reach callers: `'decoded'` (every value passes through the codec so fetches, memory hits, and Redis hits return the same types; memory hits share one object) or `'original'` (fetches and memory hits return the fetched object itself; fastest, but Redis hits can differ). Default: `'decoded'`. |
+| `codec` | Client, cache | Serializes cached values. Required on the client. See [codecs](/swr-redis/codecs/). |
+| `valueMode` | Client | `'decoded'` runs every value through the codec so fetches, memory hits, and Redis hits return the same types. `'original'` returns the fetched object itself on fetches and memory hits. It is faster, but Redis hits can return different types. Default: `'decoded'`. |
 | `compression` | Client, cache | zlib settings: `true`, `false`, or `{ level, minBytes }`. Default: `{ level: 1, minBytes: 256 }`. See [compression](/swr-redis/codecs/#compression). |
 | `lockTtl` | Client, cache | Fetch lock TTL, renewed while `fetch` runs; controls crash detection. Default: `3`. |
 | `pollInterval` | Client, cache | Base interval between poll checks while waiting, plus up to 30% jitter. Default: `0.08`. |
@@ -93,7 +93,8 @@ const userFromRedis = await userCache.get('u_123', { memory: false })
   immutable. With the default `valueMode: 'decoded'`, fetches and memory hits
   return codec-decoded values so they match Redis hits. Set
   `valueMode: 'original'` to return the fetched object itself on fetches and
-  memory hits for maximum speed when types don't need to match across sources.
+  memory hits. This is faster, but those values can differ in type from Redis
+  hits.
 
 ## Advanced
 

@@ -75,7 +75,8 @@ export class LruMemory implements MemoryStore {
 
   populate(guard: ReadGuard, envelope: Envelope<unknown>, now: number) {
     if (now - envelope.timing.cachedAtMs >= this.maxTtlMs) return
-    // A write settled during the read, possibly re-entered from decode (such as a JSON reviver).
+    // Skip caching if a write or invalidation finished during this read (even one triggered from
+    // decode).
     if (this.versions.current(guard.key) !== guard.version) return
     this.store(guard.key, envelope)
   }

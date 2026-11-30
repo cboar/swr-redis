@@ -71,7 +71,7 @@ To let the next read fetch the updated value, call `userCache.invalidate('u_123'
 
 ## Choose a codec
 
-`createSwrClient` requires a `codec` (caches can override it). Built-in entry points cover `msgpackr`, `v8`, `bson`, and `json`, or you can pass a custom `{ encode, decode }` codec. See [Codecs](https://cboar.github.io/swr-redis/codecs/) to pick one.
+`createSwrClient` requires a `codec` to serialize cached values for Redis. Built-in entry points cover `msgpackr`, `v8`, `bson`, and `json`, or you can pass a custom `{ encode, decode }` codec. See [Codecs](https://cboar.github.io/swr-redis/codecs/) to pick one.
 
 ## Choose how stale entries are refreshed
 
@@ -91,14 +91,14 @@ When Redis fails before a fetch, both strategies return an unexpired stale value
 
 ## Compatibility
 
-The package is ESM-only, ships TypeScript declarations, and requires Node.js 24+ and `ioredis ^5.11.1 || ^6.0.0` (`msgpackr ^2.1.4` is an optional peer dependency for `msgpackrCodec`). Standalone Redis and Redis Sentinel are supported. Redis Cluster is unsupported. Your application owns the Redis connection.
+The package is ESM-only, ships TypeScript declarations, and requires Node.js 24+ and `ioredis ^5.11.1 || ^6.0.0`. `msgpackr ^2.1.4` is an optional peer dependency for `msgpackrCodec`. Standalone Redis and Redis Sentinel are supported. Redis Cluster is unsupported. Your application owns the Redis connection.
 
 ## Documentation
 
-- [Getting started](https://cboar.github.io/swr-redis/) — reads, updates, key design, source-first writes, and deployment caveats.
-- [Codecs](https://cboar.github.io/swr-redis/codecs/) — built-in codecs (`msgpackr`, `v8`, `bson`, `json`), custom `SwrCodec`, and compression.
-- [Configuration](https://cboar.github.io/swr-redis/configuration/) — option defaults and scopes, dynamic TTLs, in-memory LRU caching, and timeouts.
-- [Fetch results](https://cboar.github.io/swr-redis/fetch-results/) — fetch metadata, skipping cache writes with `SwrNoCache`, and multi-key writes with `SwrWriteBatch`.
-- [Pagination](https://cboar.github.io/swr-redis/pagination/) — offset-paginated caches with optional page prefetching via `swr-redis/pagination`.
-- [Consistency & failures](https://cboar.github.io/swr-redis/consistency/) — stale handling, timeouts, `waitUntil` / `drain`, failure strategies, and write ordering.
-- [Observability & errors](https://cboar.github.io/swr-redis/observability/) — `onEvent` telemetry, typed error classes, and fatal error handling.
+- [Getting started](https://cboar.github.io/swr-redis/): reads, updates, key design, source-first writes, and deployment caveats.
+- [Codecs](https://cboar.github.io/swr-redis/codecs/): built-in codecs (`msgpackr`, `v8`, `bson`, `json`), custom `SwrCodec`, and compression.
+- [Configuration](https://cboar.github.io/swr-redis/configuration/): option defaults and scopes, dynamic TTLs, in-memory LRU caching, and timeouts.
+- [Fetch results](https://cboar.github.io/swr-redis/fetch-results/): fetch metadata, skipping cache writes with `SwrNoCache`, and multi-key writes with `SwrWriteBatch`.
+- [Pagination](https://cboar.github.io/swr-redis/pagination/): offset-paginated caches with optional page prefetching via `swr-redis/pagination`.
+- [Consistency & failures](https://cboar.github.io/swr-redis/consistency/): stale handling, timeouts, `waitUntil` / `drain`, failure strategies, and write ordering.
+- [Observability & errors](https://cboar.github.io/swr-redis/observability/): `onEvent` telemetry, typed error classes, and fatal error handling.

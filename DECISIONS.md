@@ -116,6 +116,6 @@ first attempt before the retry finds the lock gone.
 depends on who reads the entries. Breaking a built-in codec's output needs a new
 key prefix (currently `SWR2`).
 
-`valueMode` is client-only because all caches on a client share one memory LRU;
-making it per-cache would let an `'original'` write expose un-decoded values to
+`valueMode` is client-only because all caches on a client share one memory LRU.
+Making it per-cache would let an `'original'` write expose un-decoded values to
 a cache expecting `'decoded'`.

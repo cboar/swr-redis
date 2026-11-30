@@ -8,10 +8,9 @@ export interface JsonCodecOptions {
   reviver?: (this: unknown, key: string, value: unknown) => unknown
 }
 
-/** UTF-8 JSON, for entries other services or languages read. Loses non-JSON types. */
 export function jsonCodec({ replacer, reviver }: JsonCodecOptions = {}): SwrCodec<any> {
   return {
-    // JSON.stringify(undefined) returns undefined, so store it as an empty payload.
+    // JSON.stringify(undefined) handled to preserve top-level undefined.
     encode: (value) => {
       const text = JSON.stringify(value, replacer)
       return text === undefined ? EMPTY : Buffer.from(text)

@@ -3,9 +3,9 @@ title: Codecs and compression
 description: Pick a built-in codec (msgpackr, v8, bson, json), write a custom SwrCodec, and configure payload compression.
 ---
 
-`createSwrClient` requires a `codec`, and any cache can override it. Processes
-sharing a key must use the same codec; changing a codec cannot decode old
-entries, so bump a version segment in your key.
+`createSwrClient` requires a `codec`. Processes sharing a key must use the same
+codec. A new codec cannot read entries written by the old one, so bump a version
+segment in your key when you change codecs.
 
 ## `msgpackr`
 
@@ -46,9 +46,8 @@ const swr = createSwrClient({
 
 For MongoDB documents (`ObjectId`, `Decimal128`, etc.). Pass `BSON` from
 `mongodb` (or `bson`), the same copy that creates your values. Pass a
-`MongoClient`, `Db`, or `Collection` as `from` so cache hits decode with the
-driver's type options, and `deserialize` to override them for a specific cache
-or query.
+`MongoClient`, `Db`, or `Collection` as `from` to inherit the driver's type
+options. Use `deserialize` to override individual options for a cache or query.
 
 ## `json`
 
@@ -59,15 +58,18 @@ const swr = createSwrClient({ redis, codec: jsonCodec() })
 ```
 
 Zero-dependency UTF-8 JSON for entries read by other services or languages.
-Loses non-JSON types (`Date` becomes a string; `Map`, `Set`, `bigint`, and
-`Buffer` do not round-trip) unless handled with optional `{ replacer, reviver }`.
+Non-JSON types do not round-trip by default. `Date` becomes a string, `bigint`
+throws, and `Map`, `Set`, and `Buffer` come back as plain objects. Pass
+`{ replacer, reviver }` to convert them.
 
 ## Custom codec
 
-Implement `SwrCodec<T>` (`{ encode(value: T): Uint8Array; decode(bytes: Uint8Array): T }`)
-for a custom serializer or a typed per-cache codec. Both methods are
-synchronous. Don't overwrite bytes after `encode` returns them, and don't modify
-the bytes passed to `decode`; decoded values may reference them.
+Implement `SwrCodec<T>` for a custom serializer or a typed per-cache codec.
+
+- Return fresh bytes from each `encode` call. Do not overwrite them later,
+  because values returned to callers or kept in memory may hold views into them.
+- Do not mutate the `bytes` passed to `decode`. Decoded values may hold views
+  into them (for example, `Buffer` or `Uint8Array` fields).
 
 ```ts
 import type { SwrCodec } from 'swr-redis'
@@ -86,13 +88,12 @@ const featureCounts = swr.cache({
 
 ## Compression
 
-Compression is applied after `codec.encode`. Payloads of 256
-bytes or more are zlib-compressed at level `1` by default; pass
-`compression: false` or `level: 0` to disable it, or `{ level, minBytes }` to
-tune it (`level` `0`–`9`). Compression settings can be changed without
-invalidating existing keys.
+Compression runs after `codec.encode`. Payloads of 256 bytes or more are
+zlib-compressed at level `1` by default. Pass `compression: false` or
+`level: 0` to disable it, or `{ level, minBytes }` to tune it (`level` `0`–`9`).
+You can change compression settings without invalidating existing keys.
 
 Decode and decompression errors throw unless an unexpired stale value is
-available; entries in an unknown format are treated as misses (see
+available. Entries in an unknown format are treated as misses. See
 [failure strategies](/swr-redis/consistency/#failure-strategies) and
-[error events](/swr-redis/observability/#error-event-reasons)).
+[error events](/swr-redis/observability/#error-event-reasons) for details.

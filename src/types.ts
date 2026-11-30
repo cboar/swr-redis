@@ -24,10 +24,9 @@ export type SwrTimeoutPhase = 'wait' | 'fetch'
 export type SwrFailureStrategy = 'availability' | 'protect-source'
 
 /**
- * Serializes cached values. Both methods are synchronous.
- * - `encode`: values returned to callers or kept in memory may reference the returned bytes, so
- *   don't overwrite them later.
- * - `decode`: may return values that reference the bytes (as v8 `Buffer`s do).
+ * Serializes cached values.
+ * - `encode`: do not reuse or overwrite the returned bytes on later calls.
+ * - `decode`: do not mutate `bytes`. Returned values may hold views into `bytes`.
  */
 export interface SwrCodec<T = unknown> {
   encode: (value: T) => Uint8Array
