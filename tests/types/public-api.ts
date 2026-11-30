@@ -17,6 +17,7 @@ import {
   type SwrTimeoutPhase,
   type SwrTtlInput,
   type SwrTtlOption,
+  type SwrGenericCodec,
   type SwrCodec,
   type SwrEvent,
   type SwrFetchResult,
@@ -112,6 +113,12 @@ expectType<Promise<Map<string, number>>>(
 swr.cache({ key: 'wrong-codec', codec: mapCodec, fetch: async () => 'value' })
 // @ts-expect-error Contravariant encode rejects a narrow string codec for a string | number cache.
 swr.cache<string | number>({ key: 'narrow-codec', codec: stringCodec, fetch: async () => 42 })
+// Built-in codecs fit the client and any cache, keeping the fetched type.
+expectType<SwrGenericCodec>(codec)
+expectType<SwrCache<number, void>>(swr.cache({ key: 'any-codec', codec, fetch: async () => 1 }))
+declare const bytes: Uint8Array
+// @ts-expect-error A direct decode returns unknown, not any.
+codec.decode(bytes).length
 
 // Client-only options: onEvent and memory config; caches and requests may only opt out.
 createSwrClient({

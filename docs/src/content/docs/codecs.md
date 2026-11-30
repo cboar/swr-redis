@@ -58,13 +58,18 @@ const swr = createSwrClient({ redis, codec: jsonCodec() })
 ```
 
 Zero-dependency UTF-8 JSON for entries read by other services or languages.
-Non-JSON types do not round-trip by default. `Date` becomes a string, `bigint`
-throws, and `Map`, `Set`, and `Buffer` come back as plain objects. Pass
-`{ replacer, reviver }` to convert them.
+By default, values that JSON can't represent don't come back from the cache as
+the same type you stored: `Date` becomes a string, `bigint` throws, and `Map`,
+`Set`, and `Buffer` come back as plain objects. Pass `{ replacer, reviver }` to
+convert them.
 
 ## Custom codec
 
-Implement `SwrCodec<T>` for a custom serializer or a typed per-cache codec.
+Implement `SwrCodec<T>` for a typed per-cache codec, or `SwrGenericCodec` for
+a serializer that handles any value (like the built-ins). TypeScript can't
+check what a generic codec gives back, so make sure that a value read from the
+cache has the same type as the value you stored. For example, the `json` codec
+turns a `Date` into a string. See the notes on each built-in above.
 
 - Return fresh bytes from each `encode` call. Do not overwrite them later,
   because values returned to callers or kept in memory may hold views into them.

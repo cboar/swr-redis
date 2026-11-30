@@ -1,4 +1,4 @@
-import type { SwrCodec } from '../types.ts'
+import type { SwrGenericCodec } from '../types.ts'
 
 // Only the read options that change which JS types a hit returns.
 const TYPE_OPTIONS = [
@@ -24,7 +24,7 @@ export interface BsonCodecOptions {
   deserialize?: BsonTypeOptions
 }
 
-export function bsonCodec({ BSON, from, deserialize }: BsonCodecOptions): SwrCodec<any> {
+export function bsonCodec({ BSON, from, deserialize }: BsonCodecOptions): SwrGenericCodec {
   const options: BsonTypeOptions = {}
   for (const key of TYPE_OPTIONS) {
     const value = deserialize?.[key] ?? from?.bsonOptions[key]
@@ -32,6 +32,6 @@ export function bsonCodec({ BSON, from, deserialize }: BsonCodecOptions): SwrCod
   }
   return {
     encode: (value) => BSON.serialize({ v: value }), // BSON's top level must be a document
-    decode: (bytes) => BSON.deserialize(bytes, options).v,
+    decode: <T>(bytes: Uint8Array) => BSON.deserialize(bytes, options).v as T,
   }
 }

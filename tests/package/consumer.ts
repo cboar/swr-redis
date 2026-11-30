@@ -5,6 +5,7 @@ import {
   type SwrCache,
   type SwrCacheWrite,
   type SwrFetchMeta,
+  type SwrGenericCodec,
   type SwrCodec,
   type SwrEvent,
   type SwrFetchResult,
@@ -19,7 +20,7 @@ import { Redis } from 'ioredis'
 const redis = new Redis({ lazyConnect: true })
 const runtime: SwrRuntime = 'serverless'
 const phase: SwrTimeoutPhase = 'wait'
-const codec = v8Codec()
+const codec: SwrGenericCodec = v8Codec()
 const swr = createSwrClient({
   redis,
   codec,

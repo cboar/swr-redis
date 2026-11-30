@@ -7,6 +7,7 @@ export type {
   SwrCacheWrite,
   SwrClient,
   SwrClientOptions,
+  SwrGenericCodec,
   SwrCodec,
   SwrCompressionOption,
   SwrEntryTiming,

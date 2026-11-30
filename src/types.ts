@@ -33,6 +33,12 @@ export interface SwrCodec<T = unknown> {
   decode: (bytes: Uint8Array) => T
 }
 
+/** Codec for any value. `decode` returns whatever type the cache expects; matching it is up to the user. */
+export interface SwrGenericCodec {
+  encode: (value: unknown) => Uint8Array
+  decode: <T = unknown>(bytes: Uint8Array) => T
+}
+
 /**
  * How values reach callers:
  * - `'decoded'`: every value has been through the codec, so fetches, memory hits, and Redis hits

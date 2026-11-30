@@ -1,5 +1,5 @@
 import { Packr } from 'msgpackr'
-import type { SwrCodec } from '../types.ts'
+import type { SwrGenericCodec } from '../types.ts'
 
 // Changing these changes the stored format.
 const FORMAT = {
@@ -9,7 +9,7 @@ const FORMAT = {
   mapsAsObjects: false,
 } as const
 
-export function msgpackrCodec(): SwrCodec<any> {
+export function msgpackrCodec(): SwrGenericCodec {
   // copyBuffers copies decoded binary fields so they don't hold onto the input buffer.
   const packr = new Packr({ ...FORMAT, copyBuffers: true })
   return {
