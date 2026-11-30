@@ -2,13 +2,14 @@ import { lockContract } from './helpers/lock-contract.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
-import { createSwrClient, SwrTimeoutError, type SwrEvent } from '../src/index.ts'
+import { SwrTimeoutError, type SwrEvent } from '../src/index.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import { COOLDOWN_MARKER, RedisLock, registerLockCommands } from '../src/lock.ts'
 import { DEFAULTS } from '../src/options.ts'
 import { createFakeRedis } from './fake-redis.ts'
 import { gateCommand } from './helpers/command-gate.ts'
 import { tick, useRedisClock } from './helpers/clock.ts'
+import { createTestClient } from './helpers/client.ts'
 
 const { data: toDataKey, lock: toLockKey } = createRedisKeys(DEFAULTS.prefix)
 
@@ -131,7 +132,7 @@ for (const outcome of ['resolves', 'rejects'] as const) {
     const release = Promise.withResolvers<void>()
     const failure = new Error('source failed')
     let fetches = 0
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       lockTtl: 0.1,
       onEvent: (event) => events.push(event),
@@ -180,7 +181,7 @@ test('Lock renewal: a renewal reply delayed past the commit is not reported as l
   const events: SwrEvent[] = []
   const entered = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  const cache = createSwrClient({
+  const cache = createTestClient({
     redis,
     lockTtl: 0.1,
     onEvent: (event) => events.push(event),
@@ -217,7 +218,7 @@ test('fetchTimeout equal to lockTtl: renewals hold the lock until the timeout, s
   useRedisClock(t, redis)
   const events: SwrEvent[] = []
   const entered = Promise.withResolvers<AbortSignal>()
-  const cache = createSwrClient({
+  const cache = createTestClient({
     redis,
     lockTtl: 0.1,
     fetchTimeout: 0.1,

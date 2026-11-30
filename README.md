@@ -12,10 +12,10 @@ By default, callers get cached values while one process refreshes stale entries.
 ## Install
 
 ```sh
-npm install swr-redis ioredis bson@7
+npm install swr-redis ioredis
 ```
 
-If your application uses MongoDB driver 6, install `bson@6` in that command so the default codec can serialize the driver's `ObjectId` values.
+Install `msgpackr` as well if you use `msgpackrCodec()` below (`npm install msgpackr`).
 
 ## Define a client and cache
 
@@ -24,6 +24,7 @@ In this example, `db` is your application’s data access layer.
 ```ts
 import { Redis } from 'ioredis'
 import { createSwrClient } from 'swr-redis'
+import { msgpackrCodec } from 'swr-redis/codecs/msgpackr'
 
 interface User {
   id: string
@@ -34,6 +35,7 @@ const redis = new Redis(process.env.REDIS_URL!)
 
 const swr = createSwrClient({
   redis,
+  codec: msgpackrCodec(),
   prefix: 'my-app:prod',
   ttl: 120,
   stale: 480,
@@ -67,6 +69,10 @@ await userCache.set('u_123', updatedUser)
 
 To let the next read fetch the updated value, call `userCache.invalidate('u_123')` after updating the source. To invalidate several entries, pass an array of their logical keys from `cache.key()` to `swr.invalidateKeys()`.
 
+## Choose a codec
+
+`createSwrClient` requires a `codec` to serialize cached values for Redis. Built-in entry points cover `msgpackr`, `v8`, `bson`, and `json`, or you can pass a custom `{ encode, decode }` codec. See [Codecs](https://cboar.github.io/swr-redis/codecs/) to pick one.
+
 ## Choose how stale entries are refreshed
 
 - By default (`staleWait: 0`, `runtime: 'server'`), stale reads return immediately while one process refreshes in the background.
@@ -85,13 +91,14 @@ When Redis fails before a fetch, both strategies return an unexpired stale value
 
 ## Compatibility
 
-The package is ESM-only, ships TypeScript declarations, and requires Node.js 24+, `ioredis ^5.11.1 || ^6.0.0`, and `bson ^6.10.4 || ^7.0.0`. Standalone Redis and Redis Sentinel are supported. Redis Cluster is unsupported. Your application owns the Redis connection.
+The package is ESM-only, ships TypeScript declarations, and requires Node.js 24+ and `ioredis ^5.11.1 || ^6.0.0`. `msgpackr ^2.1.4` is an optional peer dependency for `msgpackrCodec`. Standalone Redis and Redis Sentinel are supported. Redis Cluster is unsupported. Your application owns the Redis connection.
 
 ## Documentation
 
-- [Getting started](https://cboar.github.io/swr-redis/) — reads, updates, key design, source-first writes, and deployment caveats.
-- [Configuration](https://cboar.github.io/swr-redis/configuration/) — option defaults and scopes, dynamic TTLs, in-memory LRU caching, codecs, compression, and timeouts.
-- [Fetch results](https://cboar.github.io/swr-redis/fetch-results/) — fetch metadata, skipping cache writes with `SwrNoCache`, and multi-key writes with `SwrWriteBatch`.
-- [Pagination](https://cboar.github.io/swr-redis/pagination/) — offset-paginated caches with optional page prefetching via `swr-redis/pagination`.
-- [Consistency & failures](https://cboar.github.io/swr-redis/consistency/) — stale handling, timeouts, `waitUntil` / `drain`, failure strategies, and write ordering.
-- [Observability & errors](https://cboar.github.io/swr-redis/observability/) — `onEvent` telemetry, typed error classes, and fatal error handling.
+- [Getting started](https://cboar.github.io/swr-redis/): reads, updates, key design, source-first writes, and deployment caveats.
+- [Codecs](https://cboar.github.io/swr-redis/codecs/): built-in codecs (`msgpackr`, `v8`, `bson`, `json`), custom `SwrCodec`, and compression.
+- [Configuration](https://cboar.github.io/swr-redis/configuration/): option defaults and scopes, dynamic TTLs, in-memory LRU caching, and timeouts.
+- [Fetch results](https://cboar.github.io/swr-redis/fetch-results/): fetch metadata, skipping cache writes with `SwrNoCache`, and multi-key writes with `SwrWriteBatch`.
+- [Pagination](https://cboar.github.io/swr-redis/pagination/): offset-paginated caches with optional page prefetching via `swr-redis/pagination`.
+- [Consistency & failures](https://cboar.github.io/swr-redis/consistency/): stale handling, timeouts, `waitUntil` / `drain`, failure strategies, and write ordering.
+- [Observability & errors](https://cboar.github.io/swr-redis/observability/): `onEvent` telemetry, typed error classes, and fatal error handling.

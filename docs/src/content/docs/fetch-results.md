@@ -94,9 +94,9 @@ const userGraphCache = swr.cache({
   primary's resolved `ttl` and `stale` unless they specify their own (setting a
   secondary `ttl` alone does not rescale its `stale` window).
 - **Codec precedence.** `primary` uses the producing cache's `codec`. Secondary
-  entries default to the **client's** `codec` unless they specify `codec` — pass
-  the target cache's codec when it differs. TypeScript does not check that a
-  secondary `value` matches its `codec`.
+  entries also use it unless they set their own `codec`, so pass the target
+  cache's codec when it differs. TypeScript does not check that a secondary
+  `value` matches its `codec`.
 - **Shared settings.** Every entry in the batch shares the producing cache's
   `compression` and write timestamp.
 - **Validation.** Invalid keys (empty, duplicate, or containing lone UTF-16

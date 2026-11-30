@@ -16,6 +16,7 @@ import type {
 import type { TestContext } from 'node:test'
 import { createFakeRedis } from '../fake-redis.ts'
 import { useRedisClock } from './clock.ts'
+import { testCodec } from './envelope.ts'
 
 export function createLruMemory(options: true | SwrMemoryOptions = true): LruMemory {
   return new LruMemory(resolveMemory(options)!)
@@ -41,7 +42,12 @@ export function memoryHarness<T, Context = void>(
     redis: commands,
     keys: createRedisKeys(DEFAULTS.prefix),
     memory,
-    options: resolveClientOptions({ pollInterval: 0.001, ...sharedOptions, memory: true }),
+    options: resolveClientOptions({
+      pollInterval: 0.001,
+      ...sharedOptions,
+      codec: testCodec,
+      memory: true,
+    }),
     emit: createEventEmitter(onEvent),
   })
   const cache = new SwrCacheImpl<T, Context>(internals, options)

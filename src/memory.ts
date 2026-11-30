@@ -1,4 +1,4 @@
-import type { Envelope } from './codec.ts'
+import type { Envelope } from './envelope.ts'
 import type { ResolvedMemory } from './options.ts'
 
 export interface ReadGuard {
@@ -17,17 +17,15 @@ export type PendingWrites = ReadonlyArray<MemoryWrite & { version: number }>
 type SettleOutcome = 'populate' | 'evict'
 
 export interface MemoryStore {
-  readonly clones: boolean
   get<T>(key: string, now: number): Envelope<T> | undefined
   beginRead(key: string): ReadGuard
   endRead(guard: ReadGuard | undefined): void
-  populate(guard: ReadGuard | undefined, envelope: Envelope<unknown>, now: number): void
+  populate(guard: ReadGuard, envelope: Envelope<unknown>, now: number): void
   beginWrite(writes: readonly MemoryWrite[]): PendingWrites
   settle(pending: PendingWrites, outcome: SettleOutcome): void
 }
 
 export const disabledMemory: MemoryStore = {
-  clones: false,
   get: () => undefined,
   beginRead: (key) => ({ key, version: 0 }),
   endRead: () => {},
@@ -37,7 +35,6 @@ export const disabledMemory: MemoryStore = {
 }
 
 export class LruMemory implements MemoryStore {
-  readonly clones: boolean
   private readonly maxEntries: number
   private readonly maxTtlMs: number
   private readonly entries = new Map<string, Envelope<unknown>>()
@@ -46,7 +43,6 @@ export class LruMemory implements MemoryStore {
   constructor(options: ResolvedMemory) {
     this.maxEntries = options.maxEntries
     this.maxTtlMs = options.maxTtlMs
-    this.clones = options.clone
   }
 
   get entryCount() {
@@ -66,9 +62,7 @@ export class LruMemory implements MemoryStore {
     if (now >= freshUntilMs || now - cachedAtMs >= this.maxTtlMs) return undefined
 
     this.entries.set(key, entry)
-    return (
-      this.clones ? { value: structuredClone(entry.value), timing: entry.timing } : entry
-    ) as Envelope<T>
+    return entry as Envelope<T>
   }
 
   beginRead(key: string) {
@@ -79,18 +73,12 @@ export class LruMemory implements MemoryStore {
     if (guard) this.versions.release(guard.key)
   }
 
-  populate(guard: ReadGuard | undefined, envelope: Envelope<unknown>, now: number) {
-    if (!guard || now - envelope.timing.cachedAtMs >= this.maxTtlMs) return
+  populate(guard: ReadGuard, envelope: Envelope<unknown>, now: number) {
+    if (now - envelope.timing.cachedAtMs >= this.maxTtlMs) return
+    // Skip caching if a write or invalidation finished during this read (even one triggered from
+    // decode).
     if (this.versions.current(guard.key) !== guard.version) return
-    if (!this.clones) {
-      this.store(guard.key, envelope)
-      return
-    }
-    const value = structuredClone(envelope.value)
-    // structuredClone runs getters; a re-entrant set() or invalidate() that throws synchronously
-    // still settles its version, so re-check before storing.
-    if (this.versions.current(guard.key) !== guard.version) return
-    this.store(guard.key, { value, timing: envelope.timing })
+    this.store(guard.key, envelope)
   }
 
   beginWrite(writes: readonly MemoryWrite[]): PendingWrites {

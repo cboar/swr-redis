@@ -1,5 +1,4 @@
 import zlib from 'node:zlib'
-import { BSON } from 'bson'
 import type { ResolvedCompression } from './options.ts'
 import type { SwrCodec, SwrEntryTiming } from './types.ts'
 
@@ -8,7 +7,7 @@ export interface Envelope<T> {
   readonly timing: SwrEntryTiming
 }
 
-export type EnvelopeHeader = NonNullable<ReturnType<typeof readEnvelopeHeader>>
+type EnvelopeHeader = NonNullable<ReturnType<typeof readEnvelopeHeader>>
 
 // Layout: u8 version, u8 flags, u16 header length, u8 compression, 3 reserved bytes, then
 // big-endian float64 freshUntilMs, expiresAtMs, cachedAtMs. Deadline offsets never move.
@@ -18,11 +17,6 @@ const FORMAT_VERSION = 1
 const MUST_UNDERSTAND_FLAGS = 0x0f
 const COMPRESSION_NONE = 0
 const COMPRESSION_DEFLATE = 1
-
-export const DEFAULT_CODEC: SwrCodec<unknown> = {
-  encode: (value) => BSON.serialize({ v: value }),
-  decode: (bytes) => BSON.deserialize(bytes, { promoteBuffers: true }).v,
-}
 
 // Returns undefined for a format this reader doesn't understand.
 export function readEnvelopeHeader(buffer: Uint8Array) {
@@ -52,7 +46,7 @@ export function readEnvelopeHeader(buffer: Uint8Array) {
 export function encodeEnvelope<T>(
   value: T,
   timing: SwrEntryTiming,
-  codec: Pick<SwrCodec<T>, 'encode'>,
+  codec: SwrCodec<T>,
   compression: ResolvedCompression,
 ) {
   const payload = codec.encode(value)
@@ -69,14 +63,10 @@ export function encodeEnvelope<T>(
   out.writeDoubleBE(timing.expiresAtMs, 16)
   out.writeDoubleBE(timing.cachedAtMs, 24)
   out.set(body, ENVELOPE_HEADER_SIZE)
-  return out
+  return { buffer: out, payload }
 }
 
-export function decodeEnvelopeValue<T>(
-  buffer: Uint8Array,
-  header: EnvelopeHeader,
-  codec: Pick<SwrCodec<T>, 'decode'>,
-) {
+export function readEnvelopePayload(buffer: Uint8Array, header: EnvelopeHeader) {
   const payload = buffer.subarray(header.headerLength)
-  return codec.decode(header.deflated ? zlib.inflateSync(payload) : payload)
+  return header.deflated ? zlib.inflateSync(payload) : payload
 }

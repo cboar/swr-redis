@@ -7,6 +7,7 @@ export type {
   SwrCacheWrite,
   SwrClient,
   SwrClientOptions,
+  SwrGenericCodec,
   SwrCodec,
   SwrCompressionOption,
   SwrEntryTiming,
@@ -27,5 +28,6 @@ export type {
   SwrTtlInput,
   SwrTtlOption,
   SwrUnwrapFetchResult,
+  SwrValueMode,
   SwrWriteBatchInput,
 } from './types.ts'

@@ -23,10 +23,30 @@ export type SwrTimeoutPhase = 'wait' | 'fetch'
  */
 export type SwrFailureStrategy = 'availability' | 'protect-source'
 
+/**
+ * Serializes cached values.
+ * - `encode`: do not reuse or overwrite the returned bytes on later calls.
+ * - `decode`: do not mutate `bytes`. Returned values may hold views into `bytes`.
+ */
 export interface SwrCodec<T = unknown> {
   encode: (value: T) => Uint8Array
-  decode: (buffer: Uint8Array) => T
+  decode: (bytes: Uint8Array) => T
 }
+
+/** Codec for any value. `decode` returns whatever type the cache expects; matching it is up to the user. */
+export interface SwrGenericCodec {
+  encode: (value: unknown) => Uint8Array
+  decode: <T = unknown>(bytes: Uint8Array) => T
+}
+
+/**
+ * How values reach callers:
+ * - `'decoded'`: every value has been through the codec, so fetches, memory hits, and Redis hits
+ *   return the same types. Memory hits share one object.
+ * - `'original'`: fetches and memory hits return the fetched object itself. Fastest, but types can
+ *   differ on a Redis hit.
+ */
+export type SwrValueMode = 'decoded' | 'original'
 
 /**
  * zlib compression settings for Redis payloads:
@@ -49,11 +69,6 @@ export interface SwrMemoryOptions {
   maxEntries?: number
   /** Maximum retention in seconds from the original write, capped by the entry's fresh `ttl`. Default: entry fresh `ttl`. */
   maxTtl?: number
-  /**
-   * Clone values with `structuredClone` on memory read and write.
-   * Does not preserve `Buffer`, `ObjectId`, or custom classes. Default: `false`.
-   */
-  clone?: boolean
 }
 
 export interface SwrTtlInput<T = unknown, Context = void> {
@@ -115,8 +130,13 @@ export interface SwrClientOptions extends SwrSharedOptions {
   runtime?: SwrRuntime
   /** Process-local in-memory LRU cache shared across caches on this client (`true` uses default options). Default: `false`. */
   memory?: boolean | SwrMemoryOptions
-  /** Default codec for caches on this client. Default: BSON. */
-  codec?: SwrCodec<unknown>
+  /** Serializer for every cache on this client. Import one from `swr-redis/codecs/*`. */
+  codec: SwrCodec<unknown>
+  /**
+   * How values reach callers (see `SwrValueMode`). Client-wide because caches share memory.
+   * Default: `'decoded'`.
+   */
+  valueMode?: SwrValueMode
   /** Telemetry callback for client and cache events. Errors thrown or rejected by this callback are ignored. */
   onEvent?: (event: SwrEvent) => void
   /**
@@ -166,11 +186,8 @@ export interface SwrCacheWrite {
   ttl?: number
   /** Stale window in seconds after `ttl`. Default: the primary entry's resolved stale seconds. */
   stale?: number
-  /**
-   * Codec of the cache that reads `key` when it differs from the client's `codec`.
-   * Defaults to the client's `codec` (not the producing cache's).
-   */
-  codec?: { encode: (value: never) => Uint8Array }
+  /** Codec of the cache that reads `key`. Default: this cache's `codec`. */
+  codec?: SwrCodec<any>
 }
 
 export interface SwrWriteBatchInput<T> {
@@ -191,6 +208,7 @@ export interface SwrCacheOptions<
   T = unknown,
   Context = void,
   Result = SwrFetchResult<T>,
+  Codec extends SwrCodec<T> = SwrCodec<T>,
 > extends Omit<SwrSharedOptions, 'ttl' | 'stale'> {
   key: string | ((context: Context) => string)
   /** May return a value, `SwrNoCache`, or `SwrWriteBatch`. */
@@ -203,8 +221,8 @@ export interface SwrCacheOptions<
   memory?: false
   /** Optional low-cardinality label reported as `event.cache`. */
   name?: string
-  /** Codec for this cache. Default: client `codec` (BSON). */
-  codec?: SwrCodec<T>
+  /** Codec for this cache. Default: the client's `codec`. */
+  codec?: Codec
 }
 
 /** Writer-set deadlines of a cached value, as wall-clock milliseconds. */
@@ -255,8 +273,8 @@ export type SwrUnwrapFetchResult<R> = R extends SwrNoCache<infer V> | SwrWriteBa
 export interface SwrClient {
   cache: {
     // Infer the complete result before unwrapping; plain objects resembling wrappers stay intact.
-    <Result, Context = void>(
-      options: SwrCacheOptions<SwrUnwrapFetchResult<Result>, Context, Result>,
+    <Result, Context = void, Codec extends SwrCodec<SwrUnwrapFetchResult<Result>> = never>(
+      options: SwrCacheOptions<SwrUnwrapFetchResult<Result>, Context, Result, Codec>,
     ): SwrCache<SwrUnwrapFetchResult<Result>, Context>
     // Explicit type arguments describe the cached value, allowing SwrNoCache and SwrWriteBatch in fetch.
     <T = unknown, Context = void>(options: SwrCacheOptions<T, Context>): SwrCache<T, Context>

@@ -17,6 +17,8 @@ import {
   type SwrTimeoutPhase,
   type SwrTtlInput,
   type SwrTtlOption,
+  type SwrGenericCodec,
+  type SwrValueMode,
   type SwrCodec,
   type SwrEvent,
   type SwrFetchResult,
@@ -28,12 +30,18 @@ import {
   type SwrPaginatedPage,
   type SwrPaginationRange,
 } from '../../src/pagination/index.ts'
+import { bsonCodec } from '../../src/codecs/bson.ts'
+import { jsonCodec } from '../../src/codecs/json.ts'
+import { msgpackrCodec } from '../../src/codecs/msgpackr.ts'
+import { v8Codec } from '../../src/codecs/v8.ts'
+import { BSON } from 'bson'
 import type { Redis } from 'ioredis'
 
 declare const redis: Redis
 declare function expectType<T>(value: T): void
+const codec = v8Codec()
 
-const swr = createSwrClient({ redis, prefix: 'app' })
+const swr = createSwrClient({ redis, codec, prefix: 'app' })
 
 // Static string key -> void context with 0-arg get/invalidate/key.
 const settingsCache = swr.cache({
@@ -110,11 +118,44 @@ expectType<Promise<Map<string, number>>>(
 swr.cache({ key: 'wrong-codec', codec: mapCodec, fetch: async () => 'value' })
 // @ts-expect-error Contravariant encode rejects a narrow string codec for a string | number cache.
 swr.cache<string | number>({ key: 'narrow-codec', codec: stringCodec, fetch: async () => 42 })
+// Built-in codecs fit the client and any cache, keeping the fetched type.
+expectType<SwrGenericCodec>(codec)
+expectType<SwrCache<number, void>>(swr.cache({ key: 'any-codec', codec, fetch: async () => 1 }))
+declare const bytes: Uint8Array
+// @ts-expect-error A direct decode returns unknown, not any.
+codec.decode(bytes).length
+// @ts-expect-error codec is required.
+createSwrClient({ redis })
+for (const builtIn of [
+  msgpackrCodec(),
+  v8Codec(),
+  bsonCodec({ BSON }),
+  bsonCodec({
+    BSON,
+    from: { bsonOptions: { promoteLongs: false } },
+    deserialize: { promoteBuffers: true },
+  }),
+  jsonCodec({ replacer: (_key, value) => value, reviver: (_key, value) => value }),
+]) {
+  const client = createSwrClient({ redis, codec: builtIn })
+  expectType<SwrCache<Date, void>>(
+    client.cache({ key: 'built-in', codec: builtIn, fetch: async () => new Date() }),
+  )
+}
+
+// valueMode is client-only because caches on a client share memory.
+const valueMode: SwrValueMode = 'original'
+createSwrClient({ redis, codec, valueMode })
+// @ts-expect-error valueMode is not a cache option.
+swr.cache({ key: 'k', valueMode, fetch: async () => 'ok' })
+// @ts-expect-error valueMode is not a per-call option.
+settingsCache.get(undefined, { valueMode })
 
 // Client-only options: onEvent and memory config; caches and requests may only opt out.
 createSwrClient({
   redis,
-  memory: { maxEntries: 500, maxTtl: 30, clone: true },
+  codec,
+  memory: { maxEntries: 500, maxTtl: 30 },
   onEvent: (e) => expectType<SwrEvent>(e),
 })
 // @ts-expect-error onEvent is client-only, not a cache option.
@@ -124,7 +165,7 @@ swr.cache({ key: 'k', memory: true, fetch: async () => 'ok' })
 // @ts-expect-error Request-level memory: true is not allowed.
 userCache.get('u_1', { memory: true })
 // waitUntil is a client or per-request hook, not a cache option.
-createSwrClient({ redis, waitUntil: () => {} })
+createSwrClient({ redis, codec, waitUntil: () => {} })
 userCache.get('u_1', { waitUntil: () => {} })
 // @ts-expect-error waitUntil is not a cache option.
 swr.cache({ key: 'k', waitUntil: () => {}, fetch: async () => 'ok' })
@@ -142,16 +183,17 @@ const ttlCache = swr.cache({
 })
 expectType<Promise<string | null>>(ttlCache.get(1))
 // @ts-expect-error Client-level ttl must remain numeric.
-createSwrClient({ redis, ttl: () => 15 })
+createSwrClient({ redis, codec, ttl: () => 15 })
 // @ts-expect-error Dynamic ttl callback cannot return a Promise.
 swr.cache({ key: 'k', ttl: async () => 10, fetch: async () => 'a' })
 // @ts-expect-error NoInfer prevents the ttl callback from overriding the fetched value type.
 swr.cache({ key: 'k', ttl: ({ value }: { value: number }) => value, fetch: async () => 'a' })
 
 // stale is a number or a synchronous callback that also receives the resolved ttl.
-createSwrClient({ redis, stale: 0 })
+createSwrClient({ redis, codec, stale: 0 })
 createSwrClient({
   redis,
+  codec,
   stale: ({ ttl, value }) => {
     expectType<unknown>(value)
     return ttl * 4
@@ -175,7 +217,7 @@ void staleOption
 // @ts-expect-error Dynamic stale callback cannot return a Promise.
 swr.cache({ key: 'k', stale: async () => 10, fetch: async () => 'a' })
 // @ts-expect-error staleMultiplier was replaced by stale.
-createSwrClient({ redis, staleMultiplier: 5 })
+createSwrClient({ redis, codec, staleMultiplier: 5 })
 
 // invalidateKeys takes an array, and drain waits for in-flight refreshes.
 const keyList: readonly string[] = ['a', 'b']
@@ -191,6 +233,7 @@ void swr.flush
 // describes the deployment, so none of them can.
 createSwrClient({
   redis,
+  codec,
   runtime: 'serverless',
   fetchTimeout: 7,
   staleWait: 0.15,
@@ -211,11 +254,11 @@ userCache.get('u_1', { fetchTimeout: 1 })
 // @ts-expect-error failureCooldown is not a per-call option.
 userCache.get('u_1', { failureCooldown: 0 })
 // @ts-expect-error mode was replaced by staleWait and runtime.
-createSwrClient({ redis, mode: 'swr' })
+createSwrClient({ redis, codec, mode: 'swr' })
 // @ts-expect-error waitTimeout was removed.
-createSwrClient({ redis, waitTimeout: 10 })
+createSwrClient({ redis, codec, waitTimeout: 10 })
 // @ts-expect-error maxLockTtl was replaced by fetchTimeout.
-createSwrClient({ redis, maxLockTtl: 30 })
+createSwrClient({ redis, codec, maxLockTtl: 30 })
 expectType<SwrRuntime>('server')
 // @ts-expect-error Unknown runtime.
 expectType<SwrRuntime>('edge')
@@ -229,12 +272,12 @@ const shared: SwrSharedOptions = {
   staleWait: 10,
   failureStrategy: 'protect-source',
 }
-createSwrClient({ redis, ...shared })
+createSwrClient({ redis, codec, ...shared })
 const ttlOption: SwrTtlOption<string, number> = (input: SwrTtlInput<string, number>) =>
   input.context + input.value.length
 void ttlOption
 // @ts-expect-error The clock is not an option; tests mock Date.now instead.
-createSwrClient({ redis, now: () => 0 })
+createSwrClient({ redis, codec, now: () => 0 })
 
 // Event unions narrow by type, and error events narrow by reason.
 declare const evt: SwrEvent
@@ -330,8 +373,8 @@ swr.cache<string>({
   // @ts-expect-error SwrWriteBatch<number> cannot satisfy a string cache.
   fetch: async () => new SwrWriteBatch({ primary: 123 }),
 })
-// Secondary writes accept any value codec through `encode` contravariance; the pairing with
-// `value` is not type-checked. Client-level codecs still reject narrow codecs (see above).
+// Secondary writes accept any value codec; the pairing with `value` is not type-checked.
+// Client-level codecs still reject narrow codecs (see above).
 const writes: SwrCacheWrite[] = [
   { key: 'map', value: new Map([['a', 1]]), codec: mapCodec },
   { key: 'label', value: 'heading', codec: stringCodec },

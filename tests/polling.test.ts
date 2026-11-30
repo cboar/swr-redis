@@ -5,12 +5,13 @@ import { setImmediate } from 'node:timers/promises'
 import { pollDelayMs } from '../src/timing.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import { DEFAULTS } from '../src/options.ts'
-import { createSwrClient, SwrTimeoutError, type SwrEvent } from '../src/index.ts'
+import { SwrTimeoutError, type SwrEvent } from '../src/index.ts'
 import { encodeEnvelope } from './helpers/envelope.ts'
 import { holdLock, interceptAcquire } from './helpers/acquire.ts'
 import { COOLDOWN_MARKER } from '../src/lock.ts'
 import { createFakeRedis } from './fake-redis.ts'
 import { tick, useRedisClock } from './helpers/clock.ts'
+import { createTestClient } from './helpers/client.ts'
 
 const { data: dataKey, lock: lockKey } = createRedisKeys(DEFAULTS.prefix)
 const envelope = (value: string | null, freshUntilMs: number, expiresAtMs = 10_000) =>
@@ -36,7 +37,7 @@ test(
     const release = Promise.withResolvers<void>()
     const waiting = Promise.withResolvers<void>()
     let fetches = 0
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       pollInterval: 0.001,
       onEvent: (event) => {
@@ -94,7 +95,7 @@ test(
     }
     const waiting = Promise.withResolvers<void>()
     const events: SwrEvent[] = []
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       pollInterval: 0.01,
       onEvent: (event) => {
@@ -141,7 +142,7 @@ test(
     const waiting = Promise.withResolvers<void>()
     let fetches = 0
     const events: SwrEvent[] = []
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       pollInterval: 0.01,
       failureStrategy: 'protect-source',
@@ -191,7 +192,7 @@ for (const failureStrategy of ['availability', 'protect-source'] as const) {
       }) as typeof redis.mgetBuffer
       const waiting = Promise.withResolvers<void>()
       const events: SwrEvent[] = []
-      const cache = createSwrClient({
+      const cache = createTestClient({
         redis,
         failureStrategy,
         fetchTimeout: 0.03,
@@ -241,7 +242,7 @@ for (const recovers of [true, false]) {
       let fetches = 0
       const events: SwrEvent[] = []
       // The waiting limit (80ms) ends before a second marker written at 50ms expires (100ms).
-      const cache = createSwrClient({
+      const cache = createTestClient({
         redis,
         fetchTimeout: 0.08,
         failureCooldown: 0.05,
@@ -354,7 +355,7 @@ for (const { name, freshUntilMs, expiresAtMs, accepted, inMemory } of [
       }
       return mgetBuffer(...keys)
     }) as typeof redis.mgetBuffer
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       memory: true,
       pollInterval: 0.001,
@@ -400,7 +401,7 @@ test(
       return reads === 1 ? null : stored
     }
     redis.mgetBuffer = async () => [stored, null]
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       memory: { maxTtl: 1 },
       pollInterval: 0.001,
@@ -438,7 +439,7 @@ for (const { name, freshUntilMs, expected } of [
       }
       return mgetBuffer(...keys)
     }) as typeof redis.mgetBuffer
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       staleWait: 10,
       pollInterval: 0.001,
@@ -493,7 +494,7 @@ for (const scenario of ['timeout', 'unlocked'] as const) {
         }) as typeof redis.mgetBuffer
       }
 
-      const cache = createSwrClient({
+      const cache = createTestClient({
         redis,
         staleWait: 0.03,
         pollInterval: scenario === 'timeout' ? 0.01 : 0.001,
@@ -531,7 +532,7 @@ test(
     useRedisClock(t, redis)
     await holdLock(redis, lockKey('suppressed'), 60_000)
     const waiting = Promise.withResolvers<void>()
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       pollInterval: 0.1,
       onEvent: (event) => {

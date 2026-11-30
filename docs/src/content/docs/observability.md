@@ -14,9 +14,11 @@ so metrics can group by `event.cache` instead of by key:
 
 ```ts
 import { createSwrClient } from 'swr-redis'
+import { msgpackrCodec } from 'swr-redis/codecs/msgpackr'
 
 const swr = createSwrClient({
   redis,
+  codec: msgpackrCodec(),
   prefix: 'my-app:prod',
   onEvent: (event) => {
     const cache = event.cache ?? 'unnamed'

@@ -1,20 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createSwrClient, SwrNoCache, SwrValidationError } from '../src/index.ts'
+import { SwrNoCache, SwrValidationError } from '../src/index.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import { COOLDOWN_MARKER } from '../src/lock.ts'
 import { DEFAULTS } from '../src/options.ts'
 import { createFakeRedis } from './fake-redis.ts'
 import { decodeEnvelope, encodeEnvelope } from './helpers/envelope.ts'
 import { useRedisClock } from './helpers/clock.ts'
+import { createTestClient } from './helpers/client.ts'
 
 const { data: toDataKey, lock: toLockKey } = createRedisKeys(DEFAULTS.prefix)
 
 test('Redis keys: lone surrogates in prefixes and keys are rejected so they cannot collide with U+FFFD', async () => {
   const redis = createFakeRedis()
-  const swr = createSwrClient({ redis })
+  const swr = createTestClient({ redis })
   assert.throws(
-    () => createSwrClient({ redis, prefix: 'acct:\uD800' }),
+    () => createTestClient({ redis, prefix: 'acct:\uD800' }),
     (err: unknown) => err instanceof SwrValidationError && err.message.includes('prefix'),
   )
   for (const bad of ['acct:\uD800', 'acct:\uDFFF', '\uDC00acct']) {
@@ -23,7 +24,7 @@ test('Redis keys: lone surrogates in prefixes and keys are rejected so they cann
     await assert.rejects(cache.set(bad, 'x'), SwrValidationError)
     assert.throws(() => swr.cache({ key: bad, fetch: async () => 'x' }), SwrValidationError)
   }
-  const ok = createSwrClient({ redis, prefix: 'acct:\uFFFD' }).cache({
+  const ok = createTestClient({ redis, prefix: 'acct:\uFFFD' }).cache({
     key: (id: string) => id,
     fetch: async () => 'ok',
   })
@@ -55,7 +56,10 @@ test('Redis keys: client prefixes isolate entries without delimiter collisions',
     ['a:b', 'c'],
   ]
   for (const [index, [prefix, key]] of pairs.entries()) {
-    const cache = createSwrClient({ redis, prefix }).cache({ key, fetch: async () => index })
+    const cache = createTestClient({ redis, prefix }).cache({
+      key,
+      fetch: async () => index,
+    })
     assert.equal(await cache.get(), index)
     assert.equal(await cache.get(), index)
   }
@@ -69,14 +73,16 @@ for (const { value, ttl } of [
     const redis = createFakeRedis(1000)
     useRedisClock(t, redis)
     const inputs: unknown[] = []
-    const cache = createSwrClient({ redis, stale: ({ ttl }) => ttl }).cache<string | null, string>({
-      key: (id) => `ttl:${id}`,
-      fetch: async () => value,
-      ttl: (input) => {
-        inputs.push(input)
-        return ttl
+    const cache = createTestClient({ redis, stale: ({ ttl }) => ttl }).cache<string | null, string>(
+      {
+        key: (id) => `ttl:${id}`,
+        fetch: async () => value,
+        ttl: (input) => {
+          inputs.push(input)
+          return ttl
+        },
       },
-    })
+    )
     assert.equal(await cache.get('id'), value)
     assert.deepEqual(inputs, [{ context: 'id', key: 'ttl:id', value }])
     assert.deepEqual(decodeEnvelope((await redis.getBuffer(toDataKey('ttl:id')))!), {
@@ -95,10 +101,11 @@ for (const { value, ttl } of [
     const redis = createFakeRedis(1000)
     useRedisClock(t, redis)
     const inputs: unknown[] = []
-    const cache = createSwrClient({ redis, stale: ({ ttl }) => ttl, memory: true }).cache<
-      string | null,
-      string
-    >({
+    const cache = createTestClient({
+      redis,
+      stale: ({ ttl }) => ttl,
+      memory: true,
+    }).cache<string | null, string>({
       key: (id) => `set:${id}`,
       fetch: async () => assert.fail('set must populate'),
       ttl: (input) => {
@@ -122,7 +129,7 @@ test('TTL callback: stale refresh resolves its new value lifetime with static un
   useRedisClock(t, redis)
   const inputs: unknown[] = []
   let calls = 0
-  const swr = createSwrClient({ redis })
+  const swr = createTestClient({ redis })
   const cache = swr.cache<string | null>({
     key: 'static-ttl',
     stale: ({ ttl }) => ttl * 2,
@@ -154,7 +161,7 @@ test('stale: 0 hard cutoff is a cold miss at the exact fractional deadline while
   useRedisClock(t, redis)
   let calls = 0
   const failure = new Error('source unavailable')
-  const cache = createSwrClient({ redis }).cache({
+  const cache = createTestClient({ redis }).cache({
     key: 'hard-cutoff',
     ttl: () => 0.25,
     stale: 0,
@@ -189,7 +196,7 @@ for (const phase of ['cold', 'stale', 'set'] as const) {
       let invalidResult = phase === 'cold'
       const resolve = (name: 'ttl' | 'stale') => () =>
         invalidResult && option === name ? invalid : 1
-      const cache = createSwrClient({
+      const cache = createTestClient({
         redis,
         memory: true,
         runtime: 'serverless',
@@ -224,7 +231,7 @@ for (const phase of ['cold', 'stale', 'set'] as const) {
     useRedisClock(t, redis)
     const failure = new Error('TTL callback failed')
     let shouldThrow = phase === 'cold'
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       memory: true,
       runtime: 'serverless',
@@ -269,7 +276,7 @@ for (const { name, now, expected, fetches } of [
       encodeEnvelope({ value: 'writer', cachedAtMs: 1000, freshUntilMs: 2000, expiresAtMs: 4000 }),
     )
     let calls = 0
-    const swr = createSwrClient({ redis })
+    const swr = createTestClient({ redis })
     const cache = swr.cache({
       key: 'writer-owned',
       ttl: () => assert.fail('reader TTL must not run'),
@@ -288,7 +295,7 @@ for (const { name, now, expected, fetches } of [
 test('Oversized dynamic resolved Redis TTL (including stale) throws SwrValidationError without mutating existing entry', async (t) => {
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
-  const swr = createSwrClient({ redis, memory: true, stale: ({ ttl }) => ttl })
+  const swr = createTestClient({ redis, memory: true, stale: ({ ttl }) => ttl })
   const seed = swr.cache({ key: 'oversized-ttl', ttl: 10, fetch: async () => 'existing' })
   await seed.set(undefined, 'existing')
   const before = await redis.getBuffer(toDataKey('oversized-ttl'))
@@ -307,7 +314,12 @@ test('getWithMeta reports source and timing across fetch, memory, Redis, and sta
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
   let calls = 0
-  const swr = createSwrClient({ redis, memory: true, ttl: 2, stale: ({ ttl }) => ttl * 2 })
+  const swr = createTestClient({
+    redis,
+    memory: true,
+    ttl: 2,
+    stale: ({ ttl }) => ttl * 2,
+  })
   const cache = swr.cache({ key: 'meta', fetch: async () => `v${++calls}` })
   const expectedTiming = { cachedAtMs: 1000, freshUntilMs: 3000, expiresAtMs: 7000 }
 
@@ -341,7 +353,7 @@ test('getWithMeta reports source and timing across fetch, memory, Redis, and sta
 
 test('getWithMeta omits timing for uncached SwrNoCache and reports fallback fetches as direct', async () => {
   const redis = createFakeRedis()
-  const swr = createSwrClient({ redis })
+  const swr = createTestClient({ redis })
   const noCache = swr.cache({
     key: 'no-cache',
     fetch: async () => new SwrNoCache('uncached'),

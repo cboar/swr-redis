@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
-import { createSwrClient, SwrRedisError, SwrTimeoutError, type SwrEvent } from '../src/index.ts'
+import { SwrRedisError, SwrTimeoutError, type SwrCodec, type SwrEvent } from '../src/index.ts'
 import { COOLDOWN_MARKER, registerLockCommands } from '../src/lock.ts'
 import { failAcquire, interceptAcquire, type Acquire } from './helpers/acquire.ts'
 import { createRedisKeys } from '../src/keys.ts'
@@ -11,6 +11,7 @@ import { gateCommand } from './helpers/command-gate.ts'
 import { encodeEnvelope } from './helpers/envelope.ts'
 import { tick, useRedisClock } from './helpers/clock.ts'
 import { memoryHarness } from './helpers/memory-harness.ts'
+import { createTestClient } from './helpers/client.ts'
 
 const { data: toDataKey, lock: toLockKey } = createRedisKeys(DEFAULTS.prefix)
 
@@ -30,7 +31,10 @@ for (const swapFails of [false, true]) {
         }
       }
       let fetches = 0
-      const cache = createSwrClient({ redis, onEvent: (event) => events.push(event) }).cache({
+      const cache = createTestClient({
+        redis,
+        onEvent: (event) => events.push(event),
+      }).cache({
         key: 'cold-fail',
         fetch: async () => {
           fetches++
@@ -75,7 +79,7 @@ test(
     useRedisClock(t, redis)
     const cmds = registerLockCommands(redis)
     let calls = 0
-    const cache = createSwrClient({ redis, runtime: 'serverless' }).cache({
+    const cache = createTestClient({ redis, runtime: 'serverless' }).cache({
       key: 'stale-release',
       ttl: 5,
       fetch: async () => {
@@ -108,7 +112,7 @@ test(
         redis.unlink = async () => {
           throw new Error('unlink down')
         }
-        const client = createSwrClient({ redis, failureStrategy })
+        const client = createTestClient({ redis, failureStrategy })
         const cache = client.cache({ key: 'k', fetch: async () => 'v' })
         const run = () =>
           operation === 'set'
@@ -137,7 +141,7 @@ test('Inline refresh propagates the fetch error when the snapshot expires during
   const failure = new Error('upstream unavailable')
   const events: SwrEvent[] = []
   let fetches = 0
-  const cache = createSwrClient({
+  const cache = createTestClient({
     redis,
     runtime: 'serverless',
     onEvent: (event) => events.push(event),
@@ -166,7 +170,7 @@ for (const stage of ['acquire', 'poll'] as const) {
   test(`Expired snapshot cannot mask a Redis ${stage} failure`, async (t) => {
     const redis = createFakeRedis(1000)
     useRedisClock(t, redis)
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       staleWait: 10,
       failureStrategy: 'protect-source',
@@ -206,7 +210,7 @@ for (const failure of ['read', 'acquire', 'poll'] as const) {
         }
         let fetches = 0
         const events: SwrEvent[] = []
-        const cache = createSwrClient({
+        const cache = createTestClient({
           redis,
           failureStrategy,
           pollInterval: 0.001,
@@ -258,7 +262,7 @@ for (const failureStrategy of ['availability', 'protect-source'] as const) {
         let acquireCalls = 0
         const polling = operation === 'stale poll snapshot'
         const snapshot = polling ? undefined : 'stale'
-        const cache = createSwrClient({
+        const cache = createTestClient({
           redis,
           failureStrategy,
           staleWait: polling ? 10 : 0,
@@ -322,7 +326,11 @@ for (const failureStrategy of ['availability', 'protect-source'] as const) {
       const redis = createFakeRedis(1000)
       const cmds = registerLockCommands(redis)
       let fetchCount = 0
-      const cache = createSwrClient({ redis, lockTtl: 10, failureStrategy }).cache({
+      const cache = createTestClient({
+        redis,
+        lockTtl: 10,
+        failureStrategy,
+      }).cache({
         key: 'commit-err-release',
         fetch: async () => `val-${++fetchCount}`,
       })
@@ -344,7 +352,7 @@ for (const failureStrategy of ['availability', 'protect-source'] as const) {
 test('Commit and release failure: still returns the fetched value', { timeout: 5000 }, async () => {
   const redis = createFakeRedis(1000)
   const cmds = registerLockCommands(redis)
-  const cache = createSwrClient({ redis }).cache({
+  const cache = createTestClient({ redis }).cache({
     key: 'commit-and-release-fail',
     fetch: async () => 'fetched-ok',
   })
@@ -363,7 +371,7 @@ test(
   async () => {
     const redis = createFakeRedis(1000)
     const cmds = registerLockCommands(redis)
-    const cache = createSwrClient({ redis, lockTtl: 5 }).cache({
+    const cache = createTestClient({ redis, lockTtl: 5 }).cache({
       key: 'replacement-owner',
       fetch: async () => 'primary-ok',
     })
@@ -383,7 +391,7 @@ test('A throwing isFatal in a background refresh reports fatal without rejecting
   const failure = new Error('classification failed')
   const events: SwrEvent[] = []
   let tracked: Promise<unknown> | undefined
-  const swr = createSwrClient({
+  const swr = createTestClient({
     redis,
     ttl: 2,
     onEvent: (event) => events.push(event),
@@ -427,7 +435,7 @@ for (const memory of ['cold', 'warm'] as const) {
     { timeout: 5000 },
     async () => {
       const redis = createFakeRedis()
-      const cache = createSwrClient({ redis, memory: true }).cache({
+      const cache = createTestClient({ redis, memory: true }).cache({
         key: 'pre-abort',
         fetch: async () => 'cached',
       })
@@ -472,7 +480,7 @@ for (const phase of ['cold', 'stale'] as const) {
         const failure = new Error('source failed')
         let fetches = 0
         const events: SwrEvent[] = []
-        const swr = createSwrClient({
+        const swr = createTestClient({
           redis,
           runtime: 'serverless',
           onEvent: (event) => events.push(event),
@@ -529,7 +537,7 @@ for (const phase of ['cold', 'stale'] as const) {
       useRedisClock(t, redis)
       const waiting = Promise.withResolvers<void>()
       const events: SwrEvent[] = []
-      const cache = createSwrClient({
+      const cache = createTestClient({
         redis,
         staleWait: 10,
         pollInterval: 0.001,
@@ -582,7 +590,7 @@ for (const [phase, mgetOutcome] of [
       useRedisClock(t, redis)
       const key = `abort-mget:${phase}:${mgetOutcome}`
       const events: SwrEvent[] = []
-      const cache = createSwrClient({
+      const cache = createTestClient({
         redis,
         staleWait: 10,
         pollInterval: 0.001,
@@ -647,7 +655,7 @@ for (const acquireOutcome of ['acquired', 'contended', 'lost_reply'] as const) {
       const redis = createFakeRedis(1000)
       useRedisClock(t, redis)
       const key = `abort-steal:${acquireOutcome}`
-      const cache = createSwrClient({
+      const cache = createTestClient({
         redis,
         failureStrategy: 'availability',
         pollInterval: 0.001,
@@ -709,7 +717,10 @@ for (const readOutcome of ['fresh', 'redis_error'] as const) {
       useRedisClock(t, redis)
       const key = `abort-read:${readOutcome}`
       const events: SwrEvent[] = []
-      const cache = createSwrClient({ redis, onEvent: (e) => events.push(e) }).cache<string>({
+      const cache = createTestClient({
+        redis,
+        onEvent: (e) => events.push(e),
+      }).cache<string>({
         key,
         ttl: 5,
         fetch: async () => assert.fail('aborted initial read must not fetch'),
@@ -768,7 +779,7 @@ for (const [phase, acquireOutcome] of [
       const events: SwrEvent[] = []
       let waitUntilCalls = 0
       let fetches = 0
-      const cache = createSwrClient({
+      const cache = createTestClient({
         redis,
         onEvent: (e) => events.push(e),
         waitUntil: () => {
@@ -832,7 +843,7 @@ test(
       throw releaseErr
     }
     const events: SwrEvent[] = []
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       failureStrategy: 'protect-source',
       onEvent: (e) => events.push(e),
@@ -882,7 +893,7 @@ for (const failureStrategy of ['availability', 'protect-source'] as const) {
         throw new Error('reply lost after lock grant')
       })
       const tracked: Promise<unknown>[] = []
-      const swr = createSwrClient({
+      const swr = createTestClient({
         redis,
         failureStrategy,
         waitUntil: (promise) => tracked.push(promise),
@@ -919,7 +930,7 @@ test(
     useRedisClock(t, redis)
     const controller = new AbortController()
     const reason = new Error('cancelled before fetch')
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       onEvent: (e) => e.type === 'miss' && e.action === 'fetch' && controller.abort(reason),
     }).cache({ key: 'pre-fetch-abort', fetch: async () => assert.fail('fetch must not run') })
@@ -941,7 +952,7 @@ test(
     }
     const controller = new AbortController()
     const reason = new Error('cancelled before direct fetch')
-    const cache = createSwrClient({
+    const cache = createTestClient({
       redis,
       failureStrategy: 'availability',
       onEvent: (e) =>
@@ -1013,7 +1024,7 @@ test('failureCooldown: the marker expires failureCooldown after the failure, not
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
   const failure = new Error('slow failure')
-  const cache = createSwrClient({ redis, failureCooldown: 1 }).cache({
+  const cache = createTestClient({ redis, failureCooldown: 1 }).cache({
     key: 'slow-fail',
     fetch: async () => {
       redis.advanceTime(1500)
@@ -1030,7 +1041,7 @@ test('failureCooldown 0: a failed fetch releases the lock, so the next caller fe
   useRedisClock(t, redis)
   const failure = new Error('transient')
   let fetches = 0
-  const cache = createSwrClient({ redis, failureCooldown: 0 }).cache({
+  const cache = createTestClient({ redis, failureCooldown: 0 }).cache({
     key: 'no-cooldown',
     fetch: async () => {
       if (++fetches === 1) throw failure
@@ -1048,7 +1059,7 @@ for (const write of ['set', 'invalidate'] as const) {
     const redis = createFakeRedis(1000)
     useRedisClock(t, redis)
     let fetches = 0
-    const cache = createSwrClient({ redis }).cache({
+    const cache = createTestClient({ redis }).cache({
       key: 'cleared',
       fetch: async () => {
         if (++fetches === 1) throw new Error('broken source')
@@ -1074,7 +1085,10 @@ for (const write of ['set', 'invalidate'] as const) {
     const failure = new Error('broken source')
     const events: SwrEvent[] = []
     let fetches = 0
-    const cache = createSwrClient({ redis, onEvent: (event) => events.push(event) }).cache({
+    const cache = createTestClient({
+      redis,
+      onEvent: (event) => events.push(event),
+    }).cache({
       key: 'swap-race',
       fetch: async () => {
         if (++fetches === 1) throw failure
@@ -1110,7 +1124,11 @@ for (const outcome of ['resolves', 'rejects', 'times out'] as const) {
     const release = Promise.withResolvers<void>()
     const events: SwrEvent[] = []
     const calls: string[] = []
-    const swr = createSwrClient({ redis, fetchTimeout: 5, onEvent: (event) => events.push(event) })
+    const swr = createTestClient({
+      redis,
+      fetchTimeout: 5,
+      onEvent: (event) => events.push(event),
+    })
     const fetchFor = (instance: string) => async (id: string) => {
       calls.push(`${instance}:${id}`)
       await release.promise
@@ -1174,6 +1192,43 @@ for (const outcome of ['resolves', 'rejects', 'times out'] as const) {
   })
 }
 
+test('Direct fallback: a fetch that resolves after every caller left skips the codec', async () => {
+  const redis = createFakeRedis()
+  redis.getBuffer = async () => {
+    throw new Error('Redis down')
+  }
+  let codecCalls = 0
+  const codec: SwrCodec<string> = {
+    encode: (value) => {
+      codecCalls++
+      return Buffer.from(value)
+    },
+    decode: (bytes) => {
+      codecCalls++
+      return Buffer.from(bytes).toString()
+    },
+  }
+  const result = Promise.withResolvers<string>()
+  let fetches = 0
+  const cache = createTestClient({ redis }).cache({
+    key: 'late-direct',
+    codec,
+    fetch: () => {
+      fetches++
+      return result.promise
+    },
+  })
+  const controller = new AbortController()
+  const pending = cache.get(undefined, { signal: controller.signal })
+  await setImmediate()
+  assert.equal(fetches, 1)
+  controller.abort(new Error('left'))
+  await assert.rejects(pending, { message: 'left' })
+  result.resolve('late')
+  await setImmediate()
+  assert.equal(codecCalls, 0)
+})
+
 test('Direct fallback: the last caller leaving aborts the fetch, and its late failure is not reported and leaves the replacement shared', async (t) => {
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
@@ -1183,7 +1238,10 @@ test('Direct fallback: the last caller leaving aborts the fetch, and its late fa
   const events: SwrEvent[] = []
   const signals: AbortSignal[] = []
   const results: PromiseWithResolvers<string>[] = []
-  const cache = createSwrClient({ redis, onEvent: (event) => events.push(event) }).cache({
+  const cache = createTestClient({
+    redis,
+    onEvent: (event) => events.push(event),
+  }).cache({
     key: 'direct-leave',
     // Ignores its signal, so the aborted fetch settles after its replacement starts.
     fetch: async (_ctx, { signal }) => {

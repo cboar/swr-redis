@@ -1,17 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {
-  createSwrClient,
-  SwrTimeoutError,
-  SwrValidationError,
-  SwrWriteBatch,
-  type SwrEvent,
-} from '../src/index.ts'
+import { SwrTimeoutError, SwrValidationError, SwrWriteBatch, type SwrEvent } from '../src/index.ts'
 import { registerLockCommands } from '../src/lock.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import { DEFAULTS } from '../src/options.ts'
 import { createFakeRedis } from './fake-redis.ts'
 import { tick, useRedisClock } from './helpers/clock.ts'
+import { createTestClient } from './helpers/client.ts'
 
 const { lock: toLockKey } = createRedisKeys(DEFAULTS.prefix)
 
@@ -24,7 +19,7 @@ test('Events: read paths emit hit, miss, and refresh, stamped with the cache nam
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
   const { events, onEvent } = recorder()
-  const swr = createSwrClient({
+  const swr = createTestClient({
     redis,
     memory: true,
     runtime: 'serverless',
@@ -115,7 +110,11 @@ test('Events: error reasons and severities', { timeout: 5000 }, async (t) => {
   ] as const) {
     assert.deepEqual(
       await errors(async (redis, onEvent) => {
-        const swr = createSwrClient({ redis, onEvent, isFatal: (e) => e instanceof CustomFatal })
+        const swr = createTestClient({
+          redis,
+          onEvent,
+          isFatal: (e) => e instanceof CustomFatal,
+        })
         const cache = swr.cache<string>({
           key: 'k',
           ttl: 1,
@@ -141,7 +140,7 @@ test('Events: error reasons and severities', { timeout: 5000 }, async (t) => {
     assert.deepEqual(
       await errors(async (redis, onEvent) => {
         const entered = Promise.withResolvers<void>()
-        const swr = createSwrClient({ redis, onEvent, fetchTimeout: 1 })
+        const swr = createTestClient({ redis, onEvent, fetchTimeout: 1 })
         const cache = swr.cache<string>({
           key: 'k',
           ttl: 1,
@@ -173,7 +172,7 @@ test('Events: error reasons and severities', { timeout: 5000 }, async (t) => {
   assert.deepEqual(
     await errors((redis, onEvent) => {
       registerLockCommands(redis).swrCommitAndRelease = async () => '0'
-      return createSwrClient({ redis, onEvent })
+      return createTestClient({ redis, onEvent })
         .cache({ key: 'k', fetch: async () => 'v' })
         .get()
     }),
@@ -185,7 +184,7 @@ test('Events: error reasons and severities', { timeout: 5000 }, async (t) => {
     assert.deepEqual(
       await errors(async (redis, onEvent) => {
         registerLockCommands(redis).swrCommitAndRelease = async () => failing()
-        const cache = createSwrClient({ redis, onEvent, failureStrategy }).cache({
+        const cache = createTestClient({ redis, onEvent, failureStrategy }).cache({
           key: 'p',
           fetch: async () =>
             new SwrWriteBatch({
@@ -212,7 +211,7 @@ test(
     registerLockCommands(redis).swrCommitAndRelease = async () => {
       throw new Error('commit failed')
     }
-    const throwing = createSwrClient({
+    const throwing = createTestClient({
       redis,
       onEvent: (event) => {
         if (event.type === 'miss') throw new Error('sync boom')
@@ -234,7 +233,7 @@ test(
     let observedGet: Promise<string> | undefined
     let observedSet: Promise<void> | undefined
     let cache!: ReturnType<typeof swr.cache<string>>
-    const swr = createSwrClient({
+    const swr = createTestClient({
       redis: redis2,
       memory: true,
       onEvent: (event) => {
@@ -261,7 +260,7 @@ test('Events: heartbeat renewal failures emit lock_renewal_failure stamped with 
     throw new Error('renew failed')
   }
   const { events, onEvent } = recorder()
-  const cache = createSwrClient({ redis, onEvent, lockTtl: 0.02 }).cache({
+  const cache = createTestClient({ redis, onEvent, lockTtl: 0.02 }).cache({
     name: 'slow',
     key: 'renew',
     fetch: async () => {
