@@ -677,8 +677,8 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       return fetched(value)
     }
 
-    // Evict even when the lock was lost: if a reply was lost, ioredis resends the command after
-    // reconnecting, so the first run may have written every key before this run found no lock.
+    // Evict even when the lock was lost: if a reply was lost, a resend after reconnecting can find
+    // no lock because the first run already wrote every key.
     memory.settle(pending, committed ? 'populate' : 'evict')
     this.emit?.(
       committed

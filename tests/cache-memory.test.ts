@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { SwrCacheImpl } from '../src/cache.ts'
 import { SwrRedisError, SwrWriteBatch } from '../src/index.ts'
 import { createRedisKeys } from '../src/keys.ts'
-import { COOLDOWN_MARKER, registerLockCommands } from '../src/lock.ts'
+import { COOLDOWN_MARKER } from '../src/lock.ts'
 import { DEFAULTS } from '../src/options.ts'
 import type { SwrCodec, SwrEvent } from '../src/types.ts'
 import { createFakeRedis } from './fake-redis.ts'
@@ -333,7 +333,7 @@ test('Failed writes evict memory and report the affected keys under both failure
       const down = async () => {
         throw failure
       }
-      if (operation === 'set') registerLockCommands(redis).swrSetAndClearLock = down
+      if (operation === 'set') redis.swrSetAndClearLock = down
       else redis.unlink = down
       const run =
         operation === 'set'
@@ -373,22 +373,28 @@ test('Failed writes evict memory and report the affected keys under both failure
       )
       for (const key of keys) assert.equal(await cache.get(key), `old-${key}`, label)
       assert.equal(reads.count, keys.length, label)
+      // An empty array sends no command, so it resolves even with Redis down.
+      if (operation === 'invalidateKeys') await swr.invalidateKeys([])
     }
   }
+  const keyless = new SwrRedisError([], new Error('unlink down'))
+  assert.equal(keyless.message, 'SWR Redis error: unlink down')
+  assert.equal(keyless.key, undefined)
+  assert.deepEqual(keyless.keys, [])
 })
 
 test('Memory: a rejected commit reply evicts every batch key, whether or not the commit executed', async (t) => {
   for (const executed of [false, true]) {
-    const { redis, commands, cache } = memoryHarness<string, string>(t, {
+    const { redis, cache } = memoryHarness<string, string>(t, {
       key: (key) => key,
       ttl: 60,
       fetch: async () =>
         new SwrWriteBatch({ primary: 'p-new', secondary: [{ key: 'sec', value: 'sec-new' }] }),
     })
     await cache.set('sec', 'sec-old')
-    const execute = commands.swrCommitAndRelease.bind(redis)
-    commands.swrCommitAndRelease = async (...args) => {
-      commands.swrCommitAndRelease = execute
+    const execute = redis.swrCommitAndRelease.bind(redis)
+    redis.swrCommitAndRelease = async (...args) => {
+      redis.swrCommitAndRelease = execute
       if (executed) await execute(...args)
       throw new Error('commit reply lost')
     }
@@ -402,7 +408,7 @@ test('Memory: a rejected commit reply evicts every batch key, whether or not the
 
 test('Memory: a resent commit that reports lock_lost still evicts, and a delayed read cannot reinstall the old value', async (t) => {
   const events: SwrEvent[] = []
-  const { redis, commands, cache } = memoryHarness<string, string>(
+  const { redis, cache } = memoryHarness<string, string>(
     t,
     {
       key: (key) => key,
@@ -422,8 +428,8 @@ test('Memory: a resent commit that reports lock_lost still evicts, and a delayed
   assert.equal(await cache.get('sec'), 'sec-old') // warms memory
 
   // The first run commits and releases the lock; its reply is lost and the resent run finds no lock.
-  const execute = commands.swrCommitAndRelease.bind(redis)
-  commands.swrCommitAndRelease = async (...args) => {
+  const execute = redis.swrCommitAndRelease.bind(redis)
+  redis.swrCommitAndRelease = async (...args) => {
     await execute(...args)
     return execute(...args)
   }
@@ -451,7 +457,7 @@ test('Codec: an encode error fails before Redis without changing existing entrie
   const rejected: Value = { tag: 'new', reject: true }
   for (const path of ['set', 'cold fetch', 'stale fetch', 'batch secondary'] as const) {
     const events: SwrEvent[] = []
-    const { redis, cache } = memoryHarness<Value>(
+    const { redis, memory, cache } = memoryHarness<Value>(
       t,
       {
         key: 'rejects',
@@ -484,6 +490,7 @@ test('Codec: an encode error fails before Redis without changing existing entrie
     } else {
       await assert.rejects(cache.get(), (err) => err === rejection, path)
       assert.ok(events.some((e) => e.type === 'error' && e.reason === 'fetch_cold_failure'))
+      assert.equal(memory.entryCount, 0, path)
     }
     const expected = path === 'cold fetch' || path === 'batch secondary' ? null : { tag: 'old' }
     const data = await redis.getBuffer(toDataKey('rejects'))
@@ -678,12 +685,12 @@ test('Memory: a delayed poll value read cannot repopulate after a completed inva
 test('Memory: a delayed commit reply cannot reinstall the fetched value after a completed set or invalidate', async (t) => {
   for (const write of ['set', 'invalidate'] as const) {
     let fetches = 0
-    const { redis, commands, cache } = memoryHarness(t, {
+    const { redis, cache } = memoryHarness(t, {
       key: 'commit-response',
       fetch: async () => `fetched-${++fetches}`,
     })
-    const commit = gateCommand(commands.swrCommitAndRelease.bind(redis), 'after execution')
-    commands.swrCommitAndRelease = commit.command
+    const commit = gateCommand(redis.swrCommitAndRelease.bind(redis), 'after execution')
+    redis.swrCommitAndRelease = commit.command
     const pending = cache.get()
     await commit.entered
     if (write === 'set') await cache.set(undefined, 'explicit')

@@ -31,3 +31,4 @@ export type {
   SwrValueMode,
   SwrWriteBatchInput,
 } from './types.ts'
+export type { SwrIoredisClient, SwrNodeRedisClient } from './redis.ts'

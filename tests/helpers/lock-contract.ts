@@ -1,22 +1,29 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import type { Redis } from 'ioredis'
-import { COOLDOWN_MARKER, RedisLock, registerLockCommands } from '../../src/lock.ts'
+import { COOLDOWN_MARKER, RedisLock } from '../../src/lock.ts'
+import type { SwrRedis } from '../../src/redis.ts'
+
+// Direct key access for assertions and setup, outside the port under test.
+export interface RawRedis {
+  get(key: string): Promise<string | null>
+  pttl(key: string): Promise<number>
+  set(key: string, value: Buffer, mode: 'EX', seconds: number): Promise<unknown>
+}
 
 // Shared command contract: the fake checks callers; real Redis executes the Lua.
-export function lockContract(
+export function lockContract<Raw extends RawRedis>(
   label: string,
-  createRedis: (t: test.TestContext) => Promise<Redis | undefined>,
-  expire: (redis: Redis, key: string, ms: number) => Promise<void>,
+  createRedis: (t: test.TestContext) => Promise<{ redis: SwrRedis; raw: Raw } | undefined>,
+  expire: (raw: Raw, key: string, ms: number) => Promise<void>,
 ) {
-  const contract = (name: string, fn: (t: test.TestContext) => Promise<void>) =>
-    test(`${label}: ${name}`, fn)
+  const contract = (name: string, fn: (redis: SwrRedis, raw: Raw) => Promise<void>) =>
+    test(`${label}: ${name}`, async (t) => {
+      const setup = await createRedis(t)
+      if (setup) await fn(setup.redis, setup.raw)
+    })
   contract(
     'RedisLock.acquire: acquires only an unowned lock without replacing its owner',
-    async (t) => {
-      const raw = await createRedis(t)
-      if (!raw) return
-      const redis = registerLockCommands(raw)
+    async (redis, raw) => {
       const alpha = new RedisLock(redis, 'lock:user:123')
       const beta = new RedisLock(redis, 'lock:user:123')
       // Tokens are 8 raw random bytes, so length alone separates them from the cooldown marker.
@@ -25,7 +32,7 @@ export function lockContract(
 
       assert.equal(await alpha.acquire(5000), 'acquired')
       assert.deepEqual(await redis.getBuffer(alpha.key), alpha.token)
-      await assertTtl(redis, alpha.key, 5000)
+      await assertTtl(raw, alpha.key, 5000)
 
       assert.equal(await beta.acquire(5000), 'busy')
       assert.deepEqual(await redis.getBuffer(alpha.key), alpha.token)
@@ -34,52 +41,46 @@ export function lockContract(
 
   contract(
     'RedisLock.acquire: replayed acquire with the same token recovers ownership and restores TTL',
-    async (t) => {
-      const raw = await createRedis(t)
-      if (!raw) return
-      const redis = registerLockCommands(raw)
+    async (redis, raw) => {
       const owner = new RedisLock(redis, 'lock:replay:1')
       const other = new RedisLock(redis, 'lock:replay:1')
 
       assert.equal(await owner.acquire(2000), 'acquired')
       assert.equal(await owner.acquire(5000), 'acquired')
       assert.deepEqual(await redis.getBuffer(owner.key), owner.token)
-      await assertTtl(redis, owner.key, 5000)
+      await assertTtl(raw, owner.key, 5000)
 
       assert.equal(await other.acquire(5000), 'busy')
       assert.deepEqual(await redis.getBuffer(owner.key), owner.token)
     },
   )
 
-  contract('COMMIT_AND_RELEASE_SCRIPT: atomically sets data key and unlinks lock', async (t) => {
-    const raw = await createRedis(t)
-    if (!raw) return
-    const redis = registerLockCommands(raw)
-    const lock = new RedisLock(redis, 'lock:dataset:1')
+  contract(
+    'COMMIT_AND_RELEASE_SCRIPT: atomically sets data key and unlinks lock',
+    async (redis, raw) => {
+      const lock = new RedisLock(redis, 'lock:dataset:1')
 
-    assert.equal(await lock.acquire(10000), 'acquired')
+      assert.equal(await lock.acquire(10000), 'acquired')
 
-    const buf = Buffer.from('payload-a')
-    const result = await lock.commit([{ dataKey: 'dataset:1:a', buffer: buf, ttlMs: 120_000 }])
+      const buf = Buffer.from('payload-a')
+      const result = await lock.commit([{ dataKey: 'dataset:1:a', buffer: buf, ttlMs: 120_000 }])
 
-    assert.equal(result, true)
-    assert.equal(await redis.get(lock.key), null)
-    assert.deepEqual(await redis.getBuffer('dataset:1:a'), buf)
+      assert.equal(result, true)
+      assert.equal(await raw.get(lock.key), null)
+      assert.deepEqual(await redis.getBuffer('dataset:1:a'), buf)
 
-    await assertTtl(redis, 'dataset:1:a', 120_000)
-    await expire(redis, 'dataset:1:a', 120_000)
-    assert.equal(await redis.getBuffer('dataset:1:a'), null)
-  })
+      await assertTtl(raw, 'dataset:1:a', 120_000)
+      await expire(raw, 'dataset:1:a', 120_000)
+      assert.equal(await redis.getBuffer('dataset:1:a'), null)
+    },
+  )
 
   contract(
     'COMMIT_AND_RELEASE_SCRIPT: overwrites secondary entries with per-entry PX',
-    async (t) => {
-      const raw = await createRedis(t)
-      if (!raw) return
-      const redis = registerLockCommands(raw)
+    async (redis, raw) => {
       const lock = new RedisLock(redis, 'lock:dataset:warm')
 
-      await redis.set('dataset:warm:existing', Buffer.from('old'), 'EX', 300)
+      await raw.set('dataset:warm:existing', Buffer.from('old'), 'EX', 300)
       assert.equal(await lock.acquire(10000), 'acquired')
 
       const primaryBuf = Buffer.from('primary-payload')
@@ -92,22 +93,19 @@ export function lockContract(
       ])
 
       assert.equal(result, true)
-      assert.equal(await redis.get(lock.key), null)
+      assert.equal(await raw.get(lock.key), null)
       assert.deepEqual(await redis.getBuffer('dataset:warm:primary'), primaryBuf)
       assert.deepEqual(await redis.getBuffer('dataset:warm:existing'), replacementBuf)
       assert.deepEqual(await redis.getBuffer('dataset:warm:absent'), absentBuf)
-      await assertTtl(redis, 'dataset:warm:primary', 120_000)
-      await assertTtl(redis, 'dataset:warm:existing', 45_000)
-      await assertTtl(redis, 'dataset:warm:absent', 180_000)
+      await assertTtl(raw, 'dataset:warm:primary', 120_000)
+      await assertTtl(raw, 'dataset:warm:existing', 45_000)
+      await assertTtl(raw, 'dataset:warm:absent', 180_000)
     },
   )
 
   contract(
     'COMMIT_AND_RELEASE_SCRIPT: aborts primary and secondary writes if lock ownership lost',
-    async (t) => {
-      const raw = await createRedis(t)
-      if (!raw) return
-      const redis = registerLockCommands(raw)
+    async (redis, raw) => {
       const owner = new RedisLock(redis, 'lock:dataset:2')
       const stale = new RedisLock(redis, 'lock:dataset:2')
 
@@ -123,18 +121,15 @@ export function lockContract(
       ])
 
       assert.equal(result, false)
-      assert.equal(await redis.get('dataset:2'), null)
-      assert.equal(await redis.get('dataset:2:warm'), null)
+      assert.equal(await raw.get('dataset:2'), null)
+      assert.equal(await raw.get('dataset:2:warm'), null)
       assert.deepEqual(await redis.getBuffer(owner.key), owner.token)
     },
   )
 
   contract(
     'COMMIT_AND_RELEASE_SCRIPT: rejects on mid-script Redis error without rollback',
-    async (t) => {
-      const raw = await createRedis(t)
-      if (!raw) return
-      const redis = registerLockCommands(raw)
+    async (redis, raw) => {
       const lock = new RedisLock(redis, 'lock:dataset:script-err')
 
       assert.equal(await lock.acquire(10000), 'acquired')
@@ -162,30 +157,27 @@ export function lockContract(
     },
   )
 
-  contract('RELEASE_LOCK_SCRIPT: compare-and-unlink releases only if token matches', async (t) => {
-    const raw = await createRedis(t)
-    if (!raw) return
-    const redis = registerLockCommands(raw)
-    const owner = new RedisLock(redis, 'lock:order:55')
-    const other = new RedisLock(redis, 'lock:order:55')
+  contract(
+    'RELEASE_LOCK_SCRIPT: compare-and-unlink releases only if token matches',
+    async (redis, raw) => {
+      const owner = new RedisLock(redis, 'lock:order:55')
+      const other = new RedisLock(redis, 'lock:order:55')
 
-    await owner.acquire(10000)
+      await owner.acquire(10000)
 
-    assert.equal(await other.release(), false)
-    assert.deepEqual(await redis.getBuffer(owner.key), owner.token)
+      assert.equal(await other.release(), false)
+      assert.deepEqual(await redis.getBuffer(owner.key), owner.token)
 
-    assert.equal(await owner.release(), true)
-    assert.equal(await redis.get(owner.key), null)
+      assert.equal(await owner.release(), true)
+      assert.equal(await raw.get(owner.key), null)
 
-    assert.equal(await owner.release(), false)
-  })
+      assert.equal(await owner.release(), false)
+    },
+  )
 
   contract(
     'COOLDOWN_LOCK_SCRIPT: swaps only the owner token for the marker, which no token can renew or release',
-    async (t) => {
-      const raw = await createRedis(t)
-      if (!raw) return
-      const redis = registerLockCommands(raw)
+    async (redis, raw) => {
       const owner = new RedisLock(redis, 'lock:cooldown:1')
       const other = new RedisLock(redis, 'lock:cooldown:1')
 
@@ -194,38 +186,32 @@ export function lockContract(
       assert.deepEqual(await redis.getBuffer(owner.key), owner.token)
 
       assert.equal(await owner.cooldown(5000), true)
-      assert.equal(await redis.get(owner.key), COOLDOWN_MARKER)
-      await assertTtl(redis, owner.key, 5000)
+      assert.equal(await raw.get(owner.key), COOLDOWN_MARKER)
+      await assertTtl(raw, owner.key, 5000)
 
       assert.equal(await owner.cooldown(5000), false)
       assert.equal(await owner.release(), false)
       assert.equal(await redis.swrExtendLock(owner.key, owner.token, 50_000), '0')
-      assert.equal(await redis.get(owner.key), COOLDOWN_MARKER)
-      await assertTtl(redis, owner.key, 5000)
+      assert.equal(await raw.get(owner.key), COOLDOWN_MARKER)
+      await assertTtl(raw, owner.key, 5000)
     },
   )
 
   contract(
     'COOLDOWN_LOCK_SCRIPT: writes no marker once the lock was cleared or expired',
-    async (t) => {
-      const raw = await createRedis(t)
-      if (!raw) return
-      const redis = registerLockCommands(raw)
+    async (redis, raw) => {
       const lock = new RedisLock(redis, 'lock:cooldown:cleared')
 
       assert.equal(await lock.acquire(10_000), 'acquired')
-      await redis.unlink(lock.key)
+      await redis.unlink([lock.key])
       assert.equal(await lock.cooldown(5000), false)
-      assert.equal(await redis.get(lock.key), null)
+      assert.equal(await raw.get(lock.key), null)
     },
   )
 
   contract(
     'ACQUIRE_LOCK_SCRIPT: reports cooldown, even to the previous owner, until the marker expires',
-    async (t) => {
-      const raw = await createRedis(t)
-      if (!raw) return
-      const redis = registerLockCommands(raw)
+    async (redis, raw) => {
       const owner = new RedisLock(redis, 'lock:cooldown:acquire')
       const next = new RedisLock(redis, 'lock:cooldown:acquire')
 
@@ -233,42 +219,36 @@ export function lockContract(
       assert.equal(await owner.cooldown(5000), true)
       assert.equal(await next.acquire(10_000), 'cooldown')
       assert.equal(await owner.acquire(10_000), 'cooldown')
-      assert.equal(await redis.get(owner.key), COOLDOWN_MARKER)
-      await assertTtl(redis, owner.key, 5000)
+      assert.equal(await raw.get(owner.key), COOLDOWN_MARKER)
+      await assertTtl(raw, owner.key, 5000)
 
-      await expire(redis, owner.key, 5000)
+      await expire(raw, owner.key, 5000)
       assert.equal(await next.acquire(10_000), 'acquired')
       assert.deepEqual(await redis.getBuffer(next.key), next.token)
     },
   )
 
-  contract('EXTEND_LOCK_SCRIPT: extends TTL only if token matches', async (t) => {
-    const raw = await createRedis(t)
-    if (!raw) return
-    const redis = registerLockCommands(raw)
+  contract('EXTEND_LOCK_SCRIPT: extends TTL only if token matches', async (redis, raw) => {
     const lock = new RedisLock(redis, 'lock:extend:1')
 
     await lock.acquire(10_000)
-    const before = Number(await redis.pttl(lock.key))
+    const before = Number(await raw.pttl(lock.key))
     assert.equal(await redis.swrExtendLock(lock.key, Buffer.from('other-token'), 50_000), '0')
-    const afterWrongToken = Number(await redis.pttl(lock.key))
+    const afterWrongToken = Number(await raw.pttl(lock.key))
     assert.ok(afterWrongToken <= before && afterWrongToken >= before - 2_000)
     assert.equal(await redis.swrExtendLock(lock.key, lock.token, 50_000), '1')
-    await assertTtl(redis, lock.key, 50_000)
+    await assertTtl(raw, lock.key, 50_000)
     // A shorter TTL never shortens the lock, and ownership is still checked first.
     assert.equal(await redis.swrExtendLock(lock.key, Buffer.from('other-token'), 10_000), '0')
     assert.equal(await redis.swrExtendLock(lock.key, lock.token, 10_000), '1')
-    await assertTtl(redis, lock.key, 50_000)
-    await expire(redis, lock.key, 50_000)
-    assert.equal(await redis.get(lock.key), null)
+    await assertTtl(raw, lock.key, 50_000)
+    await expire(raw, lock.key, 50_000)
+    assert.equal(await raw.get(lock.key), null)
   })
 
   contract(
     'SET_AND_CLEAR_LOCK_SCRIPT: sets data key and unlinks an owner lock or a cooldown marker',
-    async (t) => {
-      const raw = await createRedis(t)
-      if (!raw) return
-      const redis = registerLockCommands(raw)
+    async (redis, raw) => {
       const owner = new RedisLock(redis, 'lock:k1')
       await owner.acquire(5000)
 
@@ -276,20 +256,20 @@ export function lockContract(
       await redis.swrSetAndClearLock('data:k1', 'lock:k1', buf, 1_500)
 
       assert.deepEqual(await redis.getBuffer('data:k1'), buf)
-      await assertTtl(redis, 'data:k1', 1_500)
-      assert.equal(await redis.get('lock:k1'), null)
+      await assertTtl(raw, 'data:k1', 1_500)
+      assert.equal(await raw.get('lock:k1'), null)
 
       await owner.acquire(5000)
       await owner.cooldown(5000)
       await redis.swrSetAndClearLock('data:k1', 'lock:k1', Buffer.from('fixed'), 60_000)
-      assert.equal(await redis.get('lock:k1'), null)
+      assert.equal(await raw.get('lock:k1'), null)
       assert.equal(await new RedisLock(redis, 'lock:k1').acquire(5000), 'acquired')
     },
   )
 }
 
-async function assertTtl(redis: Redis, key: string, expected: number) {
-  const remaining = await redis.pttl(key)
+async function assertTtl(raw: RawRedis, key: string, expected: number) {
+  const remaining = await raw.pttl(key)
   assert.ok(
     remaining > expected - 2_000 && remaining <= expected,
     `${key}: expected TTL near ${expected}ms, got ${remaining}ms`,

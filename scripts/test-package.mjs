@@ -15,11 +15,20 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
+const peerRange = (name) =>
+  JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).peerDependencies[name]
 const temporary = mkdtempSync(join(tmpdir(), 'swr-package-'))
 
 const peerTargets = [
   { ioredis: 'ioredis-v5', ioredisMajor: 5, bson: 'bson-v6', bsonMajor: 6 },
   { ioredis: 'ioredis', ioredisMajor: 6, bson: 'bson', bsonMajor: 7 },
+]
+
+// redis-v5.6 pins the oldest supported release, the first whose sendCommand applies the
+// client's commandOptions.
+const nodeRedisTargets = [
+  { redis: 'redis-v5.6', redisMajor: 5, minimum: true },
+  { redis: 'redis', redisMajor: 6 },
 ]
 
 function installPackage(tarballPath, runDir, dependencies) {
@@ -43,6 +52,34 @@ function runConsumer(runDir, file) {
     cwd: runDir,
     stdio: 'inherit',
   })
+}
+
+function typecheck(runDir, file) {
+  copyFileSync(join(root, 'tests/package', file), join(runDir, file))
+  for (const [moduleKind, resolution] of [
+    ['nodenext', 'nodenext'],
+    ['esnext', 'bundler'],
+  ]) {
+    execFileSync(
+      process.execPath,
+      [
+        join(root, 'node_modules/typescript/bin/tsc'),
+        '--noEmit',
+        '--strict',
+        '--exactOptionalPropertyTypes',
+        '--skipLibCheck',
+        'false',
+        '--target',
+        'es2024',
+        '--module',
+        moduleKind,
+        '--moduleResolution',
+        resolution,
+        file,
+      ],
+      { cwd: runDir, stdio: 'inherit' },
+    )
+  }
 }
 
 function installedVersion(runDir, name, major) {
@@ -78,7 +115,10 @@ try {
     assert.equal(manifest.main, './dist/index.js')
     assert.equal(manifest.types, './dist/index.d.ts')
     assert.equal(manifest.peerDependencies?.ioredis, '^5.11.1 || ^6.0.0')
-    assert.equal(manifest.peerDependenciesMeta?.msgpackr?.optional, true)
+    assert.equal(manifest.peerDependencies?.redis, '^5.6.0 || ^6.0.0')
+    for (const optional of ['ioredis', 'msgpackr', 'redis']) {
+      assert.equal(manifest.peerDependenciesMeta?.[optional]?.optional, true)
+    }
     assert.equal(manifest.sideEffects, false)
     for (const entry of Object.values(manifest.exports)) {
       const mapPath = join(installed, `${entry.types}.map`)
@@ -98,37 +138,26 @@ try {
     }
 
     runConsumer(runDir, 'consumer.mjs')
-    copyFileSync(join(root, 'tests/package/consumer.ts'), join(runDir, 'consumer.ts'))
-    for (const [moduleKind, resolution] of [
-      ['nodenext', 'nodenext'],
-      ['esnext', 'bundler'],
-    ]) {
-      execFileSync(
-        process.execPath,
-        [
-          join(root, 'node_modules/typescript/bin/tsc'),
-          '--noEmit',
-          '--strict',
-          '--exactOptionalPropertyTypes',
-          '--skipLibCheck',
-          'false',
-          '--target',
-          'es2024',
-          '--module',
-          moduleKind,
-          '--moduleResolution',
-          resolution,
-          'consumer.ts',
-        ],
-        { cwd: runDir, stdio: 'inherit' },
-      )
-    }
+    typecheck(runDir, 'consumer.ts')
   }
 
-  // The core, v8, and JSON codecs must work without the optional bson and msgpackr peers.
+  // The core, v8, and JSON codecs must work without the optional bson, msgpackr, and redis peers.
   const minimalDir = join(temporary, 'consumer-minimal')
   installPackage(tarballPath, minimalDir, [['ioredis', 'ioredis']])
   runConsumer(minimalDir, 'minimal-consumer.mjs')
+
+  for (const target of nodeRedisTargets) {
+    const runDir = join(temporary, `consumer-${target.redis}`)
+    installPackage(tarballPath, runDir, [
+      ['redis', target.redis],
+      ['@types', '@types'],
+    ])
+    const redisVersion = installedVersion(runDir, 'redis', target.redisMajor)
+    if (target.minimum) assert.equal(`^${redisVersion}`, peerRange('redis').split(' || ')[0])
+    testedVersions.push(`redis ${redisVersion}`)
+    runConsumer(runDir, 'node-redis-consumer.mjs')
+    typecheck(runDir, 'node-redis-consumer.ts')
+  }
 
   console.log(
     `Packed JavaScript, public exports, and consumer declarations passed (${testedVersions.join(', ')}).`,

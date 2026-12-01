@@ -8,7 +8,7 @@ import {
   type SwrRuntime,
 } from '../src/index.ts'
 import { createRedisKeys } from '../src/keys.ts'
-import { COOLDOWN_MARKER, registerLockCommands } from '../src/lock.ts'
+import { COOLDOWN_MARKER } from '../src/lock.ts'
 import { DEFAULTS } from '../src/options.ts'
 import { createFakeRedis } from './fake-redis.ts'
 import { holdLock } from './helpers/acquire.ts'
@@ -220,9 +220,8 @@ for (const { name, runtime, staleWait, hook, slow, source } of STALE_WAIT_CASES)
     t.mock.timers.enable({ apis: ['setTimeout'] })
     const redis = createFakeRedis(1000)
     useRedisClock(t, redis)
-    const commands = registerLockCommands(redis)
-    const commit = gateCommand(commands.swrCommitAndRelease.bind(redis), 'after execution')
-    if (slow === 'commit') commands.swrCommitAndRelease = commit.command
+    const commit = gateCommand(redis.swrCommitAndRelease.bind(redis), 'after execution')
+    if (slow === 'commit') redis.swrCommitAndRelease = commit.command
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     const tracked: Promise<unknown>[] = []
