@@ -20,15 +20,28 @@ export interface SwrIoredisClient {
   defineCommand(name: string, definition: { lua: string; numberOfKeys?: number }): void
 }
 
-/** A connected node-redis 5/6 standalone client. */
-export interface SwrNodeRedisClient {
+type NodeRedisArgs = readonly (string | Buffer)[]
+// 36 is the RESP blob string type.
+export type NodeRedisOptions = { typeMapping?: { 36: BufferConstructor } }
+
+interface NodeRedisStandalone {
   readonly callBuffer?: undefined
-  // 36 is the RESP blob string type.
+  readonly getMasterNode?: undefined
+  sendCommand(args: NodeRedisArgs, options?: NodeRedisOptions): Promise<unknown>
+}
+
+interface NodeRedisSentinel {
+  readonly callBuffer?: undefined
+  getMasterNode(): unknown
   sendCommand(
-    args: readonly (string | Buffer)[],
-    options?: { typeMapping?: { 36: BufferConstructor } },
+    isReadonly: boolean | undefined,
+    args: NodeRedisArgs,
+    options?: NodeRedisOptions,
   ): Promise<unknown>
 }
+
+/** A connected node-redis 5/6 client, standalone or Sentinel (`createSentinel`). */
+export type SwrNodeRedisClient = NodeRedisStandalone | NodeRedisSentinel
 
 type LuaFlag = '0' | '1'
 
@@ -65,7 +78,11 @@ export function toSwrRedis(redis: SwrIoredisClient | SwrNodeRedisClient): SwrRed
     if (redis.isCluster) throw new SwrValidationError('redis: Redis Cluster is not supported')
     return registerLockCommands(redis)
   }
-  return nodeRedisCommands(redis)
+  if (typeof redis.getMasterNode === 'function') {
+    // Scripts write and waiters need current lock state, so replicas must never serve.
+    return nodeRedisCommands((args, options) => redis.sendCommand(false, args, options))
+  }
+  return nodeRedisCommands((args, options) => redis.sendCommand(args, options))
 }
 
 // defineCommand(name) also adds `${name}Buffer`, which replies with buffers.
@@ -108,16 +125,18 @@ function registerLockCommands(redis: SwrIoredisClient): SwrRedis {
 
 const BUFFER_REPLIES = { typeMapping: { 36: Buffer } }
 
-function nodeRedisCommands(redis: SwrNodeRedisClient): SwrRedis {
+type Send = (args: NodeRedisArgs, options?: NodeRedisOptions) => Promise<unknown>
+
+function nodeRedisCommands(send: Send): SwrRedis {
   // Scripts without a fixed numberOfKeys take the count as their first arg.
   async function run<T>(script: Script, args: (string | Buffer)[]) {
     if (script.numberOfKeys !== undefined) args.unshift(String(script.numberOfKeys))
     try {
-      return (await redis.sendCommand(['EVALSHA', script.sha, ...args], BUFFER_REPLIES)) as T
+      return (await send(['EVALSHA', script.sha, ...args], BUFFER_REPLIES)) as T
     } catch (err) {
       // A script flush or failover drops the script cache.
       if (!(err instanceof Error && err.message.startsWith('NOSCRIPT'))) throw err
-      return (await redis.sendCommand(['EVAL', script.lua, ...args], BUFFER_REPLIES)) as T
+      return (await send(['EVAL', script.lua, ...args], BUFFER_REPLIES)) as T
     }
   }
 
@@ -126,8 +145,8 @@ function nodeRedisCommands(redis: SwrNodeRedisClient): SwrRedis {
   }
 
   return {
-    getBuffer: (key) => redis.sendCommand(['GET', key], BUFFER_REPLIES) as Promise<Buffer | null>,
-    unlink: (keys) => redis.sendCommand(['UNLINK', ...keys]) as Promise<number>,
+    getBuffer: (key) => send(['GET', key], BUFFER_REPLIES) as Promise<Buffer | null>,
+    unlink: (keys) => send(['UNLINK', ...keys]) as Promise<number>,
     swrAcquireLock: (lockKey, token, lockTtlMs) =>
       status(LOCK_SCRIPTS.swrAcquireLock, [lockKey, token, String(lockTtlMs)]),
     swrCooldownLock: (lockKey, token, cooldownMs) =>

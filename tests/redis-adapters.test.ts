@@ -221,3 +221,32 @@ test('node-redis adapter: a failing EVAL retry propagates instead of retrying ag
     ['EVALSHA', 'EVAL'],
   )
 })
+
+test('node-redis Sentinel: every command, including the EVAL retry, is routed to the primary', async () => {
+  const replies: unknown[] = [null, 0, noscript(), Buffer.from('1')]
+  const sent: (SentCommand & { isReadonly: boolean | undefined })[] = []
+  const redis = toSwrRedis({
+    getMasterNode: () => undefined,
+    async sendCommand(isReadonly, args, options) {
+      sent.push({ isReadonly, args, options })
+      const reply = replies.shift()
+      if (reply instanceof Error) throw reply
+      return reply
+    },
+  })
+
+  assert.equal(await redis.getBuffer('k'), null)
+  assert.equal(await redis.unlink(['k']), 0)
+  assert.equal(await redis.swrReleaseLock('lock', Buffer.from('tokentok')), '1')
+
+  assert.deepEqual(
+    sent.map(({ isReadonly, args }) => [isReadonly, args[0]]),
+    [
+      [false, 'GET'],
+      [false, 'UNLINK'],
+      [false, 'EVALSHA'],
+      [false, 'EVAL'],
+    ],
+  )
+  assert.equal(sent[0]!.options, sent[2]!.options)
+})

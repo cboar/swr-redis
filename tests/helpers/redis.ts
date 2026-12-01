@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { Redis, type RedisOptions } from 'ioredis'
 import { createClient } from 'redis'
 import { createClient as createMinimumClient } from 'redis-v5.6'
-import type { SwrClientOptions, SwrNodeRedisClient } from '../../src/index.ts'
+import type { SwrClientOptions } from '../../src/index.ts'
+import type { NodeRedisOptions as SendOptions } from '../../src/redis.ts'
 
 const host = process.env.REDIS_HOST || '127.0.0.1'
 const port = Number(process.env.REDIS_PORT || 6379)
@@ -89,7 +90,7 @@ export async function connectNodeRedis(
   const key = (name: string) => keyPrefix + name
   return {
     client,
-    sendCommand(args: Args, options?: Parameters<SwrNodeRedisClient['sendCommand']>[1]) {
+    sendCommand(args: Args, options?: SendOptions) {
       const script = args[0] === 'EVAL' || args[0] === 'EVALSHA'
       const first = script ? 3 : 1
       const end = script ? first + Number(args[2]) : args.length

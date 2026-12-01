@@ -44,7 +44,7 @@ const codec = v8Codec()
 
 const swr = createSwrClient({ redis, codec, prefix: 'app' })
 
-// node-redis standalone clients are accepted as-is, in either protocol and with any type mapping.
+// node-redis standalone and Sentinel clients are accepted as-is, in either protocol and with any type mapping.
 createSwrClient({ redis: createClient(), codec })
 createSwrClient({ redis: createClient({ RESP: 3 }), codec })
 createSwrClient({ redis: createClient().withTypeMapping({ [RESP_TYPES.MAP]: Map }), codec })
@@ -52,10 +52,9 @@ createSwrClient({
   redis: createClient({ RESP: 3 }).withTypeMapping({ [RESP_TYPES.BLOB_STRING]: Buffer }),
   codec,
 })
+createSwrClient({ redis: createSentinel({ name: 'primary', sentinelRootNodes: [] }), codec })
 // @ts-expect-error node-redis cluster clients are not supported.
 createSwrClient({ redis: createCluster({ rootNodes: [] }), codec })
-// @ts-expect-error node-redis Sentinel clients are not supported.
-createSwrClient({ redis: createSentinel({ name: 'primary', sentinelRootNodes: [] }), codec })
 
 // Static string key -> void context with 0-arg get/invalidate/key.
 const settingsCache = swr.cache({
