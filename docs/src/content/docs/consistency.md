@@ -6,7 +6,8 @@ description: Configure stale handling, timeouts, serverless lifecycles, Redis fa
 A Redis lock coordinates fetches for each key. On a miss, one caller fetches
 while others wait. When an entry is stale (past `ttl`, before `ttl + stale`),
 `staleWait` and `runtime` control whether callers wait for fresh data or return
-stale immediately.
+stale immediately. Waiting callers poll only the entry's small header, so a large
+value is downloaded once, when a usable entry lands.
 
 ## Stale handling
 

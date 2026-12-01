@@ -1,8 +1,11 @@
 import type { ClientInternals } from './client.ts'
 import {
   encodeEnvelope,
+  ENVELOPE_HEADER_SIZE,
+  isAcceptable,
   readEnvelopeHeader,
   readEnvelopePayload,
+  type Accept,
   type Envelope,
 } from './envelope.ts'
 import { DirectFetches } from './direct.ts'
@@ -53,8 +56,6 @@ interface CacheRequest<Context> {
   readonly canDetach: boolean
 }
 
-type Accept = 'fresh' | 'usable'
-
 type LockAttempt =
   | { status: 'acquired'; lock: RedisLock }
   | { status: Exclude<AcquireOutcome, 'acquired'> }
@@ -86,9 +87,11 @@ type PreparedCommit<T> =
       durationMs: number
     }
 
+// `retry`: the header looked acceptable but the full read didn't, so poll again.
 type PollSnapshot<T> =
   | { status: 'hit'; envelope: Envelope<T> }
-  | { status: 'locked' | 'cooldown' | 'unlocked' }
+  | { status: 'locked' | 'cooldown' | 'unlocked'; unreadable: boolean }
+  | { status: 'retry' }
   | { status: 'redis_error'; err: unknown }
 
 type WaitResult<T> =
@@ -245,7 +248,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     }
     const { timing } = header
     const now = Date.now()
-    if (now >= (accept === 'fresh' ? timing.freshUntilMs : timing.expiresAtMs)) return undefined
+    if (!isAcceptable(timing, accept, now)) return undefined
 
     const fresh = now < timing.freshUntilMs
     const keep = fresh ? guard : undefined
@@ -369,6 +372,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
   ): Promise<WaitResult<T>> {
     const { fetchTimeoutMs, pollIntervalMs } = this.options
     const { signal } = req
+    let reportedUnreadable = false
 
     while (true) {
       // fetchTimeout is the waiting limit and caps staleWait. An expired snapshot waits as cold.
@@ -383,6 +387,12 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       const snapshot = await this.pollSnapshot(req, accept)
       if (snapshot.status === 'redis_error') return { outcome: 'error', err: snapshot.err }
       if (snapshot.status === 'hit') return { outcome: 'resolved', envelope: snapshot.envelope }
+      if (snapshot.status === 'retry') continue
+      // Once per wait, not once per poll.
+      if (snapshot.unreadable && !reportedUnreadable) {
+        reportedUnreadable = true
+        this.emit?.(errorEvent('unreadable_entry', req.key, {}))
+      }
       if (snapshot.status === 'locked') continue
       // The lock is free or cooling down, so no refresh is coming for a stale waiter.
       if (isUsable(stale)) return { outcome: 'stale_fallback', envelope: stale }
@@ -395,22 +405,42 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     }
   }
 
+  // Only the script's atomic reply decides anything about the lock; the follow-up GET only
+  // supplies a value.
   private pollSnapshot(req: CacheRequest<Context>, accept: Accept): Promise<PollSnapshot<T>> {
     return this.guardedRead(req, async (guard) => {
-      let data: Buffer | null | undefined
-      let lock: Buffer | null | undefined
+      const { redis } = this.client
+      const { signal } = req
+      let headerBytes: Buffer
+      let lock: Buffer | null
       try {
-        ;[data, lock] = await this.client.redis.mgetBuffer(req.dataKey, req.lockKey)
+        ;[headerBytes, lock] = await redis.swrWaitSnapshotBuffer(
+          req.dataKey,
+          req.lockKey,
+          ENVELOPE_HEADER_SIZE - 1,
+        )
       } catch (err) {
-        req.signal?.throwIfAborted()
+        signal?.throwIfAborted()
         return { status: 'redis_error', err }
       }
-      req.signal?.throwIfAborted()
+      signal?.throwIfAborted()
 
-      const entry = this.decodeAndPopulate(req, data ?? null, accept, guard)
-      if (entry) return { status: 'hit', envelope: entry.envelope }
-      if (!lock) return { status: 'unlocked' }
-      return { status: isCooldownMarker(lock) ? 'cooldown' : 'locked' }
+      const header = readEnvelopeHeader(headerBytes)
+      if (header && isAcceptable(header.timing, accept, Date.now())) {
+        let buf: Buffer | null
+        try {
+          buf = await redis.getBuffer(req.dataKey)
+        } catch (err) {
+          signal?.throwIfAborted()
+          return { status: 'redis_error', err }
+        }
+        signal?.throwIfAborted()
+        const entry = this.decodeAndPopulate(req, buf, accept, guard)
+        return entry ? { status: 'hit', envelope: entry.envelope } : { status: 'retry' }
+      }
+      const unreadable = !header && headerBytes.byteLength > 0
+      if (!lock) return { status: 'unlocked', unreadable }
+      return { status: isCooldownMarker(lock) ? 'cooldown' : 'locked', unreadable }
     })
   }
 

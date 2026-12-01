@@ -62,6 +62,11 @@ redis.call("UNLINK", KEYS[2])
 return "1"
 `
 
+// Waiters read only the entry's header with the lock, so polls never download the value.
+export const WAIT_SNAPSHOT_SCRIPT = `
+return { redis.call("GETRANGE", KEYS[1], 0, ARGV[1]), redis.call("GET", KEYS[2]) }
+`
+
 export function isCooldownMarker(value: Buffer) {
   return value.equals(COOLDOWN_MARKER_BUFFER)
 }
@@ -89,9 +94,19 @@ interface SwrRedisCommands {
     buffer: Buffer,
     ttlMs: number,
   ) => Promise<LuaFlag>
+  swrWaitSnapshotBuffer: (
+    dataKey: string,
+    lockKey: string,
+    lastHeaderByte: number,
+  ) => Promise<[Buffer, Buffer | null]>
 }
 
 export type SwrRedis = Redis & SwrRedisCommands
+
+// defineCommand(name) also adds `${name}Buffer`, which replies with buffers.
+type ScriptName = {
+  [K in keyof SwrRedisCommands]: K extends `${infer Name}Buffer` ? Name : K
+}[keyof SwrRedisCommands]
 
 const LOCK_SCRIPTS = {
   swrAcquireLock: { numberOfKeys: 1, lua: ACQUIRE_LOCK_SCRIPT },
@@ -100,7 +115,8 @@ const LOCK_SCRIPTS = {
   swrCommitAndRelease: { lua: COMMIT_AND_RELEASE_SCRIPT },
   swrReleaseLock: { numberOfKeys: 1, lua: RELEASE_LOCK_SCRIPT },
   swrSetAndClearLock: { numberOfKeys: 2, lua: SET_AND_CLEAR_LOCK_SCRIPT },
-} satisfies Record<keyof SwrRedisCommands, Parameters<Redis['defineCommand']>[1]>
+  swrWaitSnapshot: { numberOfKeys: 2, lua: WAIT_SNAPSHOT_SCRIPT },
+} satisfies Record<ScriptName, Parameters<Redis['defineCommand']>[1]>
 
 const registeredClients = new WeakSet<Redis>()
 

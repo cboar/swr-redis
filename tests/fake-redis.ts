@@ -7,6 +7,7 @@ import {
   EXTEND_LOCK_SCRIPT,
   RELEASE_LOCK_SCRIPT,
   SET_AND_CLEAR_LOCK_SCRIPT,
+  WAIT_SNAPSHOT_SCRIPT,
 } from '../src/lock.ts'
 
 // Captured before any test mocks Date.now with this fake's own clock (see useRedisClock).
@@ -78,13 +79,6 @@ export class FakeRedis {
     return entry.value
   }
 
-  async mgetBuffer(...keys: string[]): Promise<(Buffer | null)[]> {
-    return keys.map((key) => {
-      const entry = this.cleanExpired(key)
-      return entry ? entry.value : null
-    })
-  }
-
   private storeValue(key: string, value: string | Buffer, ...args: any[]): 'OK' | null {
     const buf = Buffer.isBuffer(value) ? value : Buffer.from(String(value))
     let expiresAt: number | null = null
@@ -148,13 +142,17 @@ export class FakeRedis {
     name: string,
     definition: { lua: string; numberOfKeys?: number; readOnly?: boolean },
   ): void {
+    // Like ioredis, also define a `Buffer` variant. Both share one handler, so a script's replies
+    // are buffers only where the handler returns them.
+    let command: (...args: any[]) => Promise<any>
     if (definition.numberOfKeys !== undefined) {
       const numberOfKeys = definition.numberOfKeys
-      ;(this as any)[name] = (...args: any[]) => this.eval(definition.lua, numberOfKeys, ...args)
+      command = (...args) => this.eval(definition.lua, numberOfKeys, ...args)
     } else {
-      ;(this as any)[name] = (numberOfKeys: number, ...args: any[]) =>
-        this.eval(definition.lua, numberOfKeys, ...args)
+      command = (numberOfKeys: number, ...args) => this.eval(definition.lua, numberOfKeys, ...args)
     }
+    ;(this as any)[name] = command
+    ;(this as any)[`${name}Buffer`] = command
   }
 
   async eval(script: string, numkeys: number, ...rawArgs: any[]): Promise<any> {
@@ -223,6 +221,16 @@ export class FakeRedis {
         if (!holds(this.cleanExpired(lockKey), argv[0])) return '0'
         this.removeKeys(lockKey)
         return '1'
+      }
+
+      case WAIT_SNAPSHOT_SCRIPT: {
+        // GETRANGE replies with an empty string for a missing key and clamps the end.
+        const data = this.cleanExpired(keys[0]!)
+        const lock = this.cleanExpired(keys[1]!)
+        const header = data
+          ? Buffer.from(data.value.subarray(0, Number(argv[0]) + 1))
+          : Buffer.alloc(0)
+        return [header, lock ? lock.value : null]
       }
 
       default:

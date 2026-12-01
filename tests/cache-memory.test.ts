@@ -11,6 +11,7 @@ import { gateCommand } from './helpers/command-gate.ts'
 import { useRedisClock } from './helpers/clock.ts'
 import { decodeEnvelope, encodeEnvelope, testCodec } from './helpers/envelope.ts'
 import { createLruMemory, memoryHarness } from './helpers/memory-harness.ts'
+import { interceptPoll } from './helpers/poll.ts'
 import { createTestClient } from './helpers/client.ts'
 
 const { data: toDataKey, lock: toLockKey } = createRedisKeys(DEFAULTS.prefix)
@@ -271,12 +272,11 @@ test('Memory opt-out (cache and request): a cold-poll hit does not populate', as
     const shared = swr.cache({ key: 'poll-opt', fetch: unexpected })
     const opted = swr.cache({ key: 'poll-opt', memory: cacheMemory, fetch: unexpected })
     await redis.set(toLockKey('poll-opt'), 'other-owner', 'PX', 5000)
-    const mgetBuffer = redis.mgetBuffer.bind(redis)
-    redis.mgetBuffer = (async (...keys: string[]) => {
+    interceptPoll(redis, async (poll, ...args) => {
       await redis.set(toDataKey('poll-opt'), stored('polled'))
       await redis.unlink(toLockKey('poll-opt'))
-      return mgetBuffer(...keys)
-    }) as typeof redis.mgetBuffer
+      return poll(...args)
+    })
     assert.equal(await opted.get(undefined, getOptions), 'polled', scope)
     const before = reads.count
     assert.equal(await shared.get(), 'polled', scope)
@@ -640,7 +640,7 @@ test('Memory: a delayed read cannot repopulate after a completed local write', a
   }
 })
 
-test('Memory: a delayed MGET poll cannot repopulate after a completed invalidate', async (t) => {
+test('Memory: a delayed poll value read cannot repopulate after a completed invalidate', async (t) => {
   for (const path of ['cold poll', 'stale poll'] as const) {
     const { redis, cache } = memoryHarness(
       t,
@@ -649,18 +649,23 @@ test('Memory: a delayed MGET poll cannot repopulate after a completed invalidate
     )
     if (path === 'stale poll') await redis.set(toDataKey('polled'), stored('stale', 1000))
     await redis.set(toLockKey('polled'), 'owner', 'PX', 5000)
-    const mgetBuffer = redis.mgetBuffer.bind(redis)
+    const getBuffer = redis.getBuffer.bind(redis)
     const captured = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
-    redis.mgetBuffer = (async (...keys: string[]) => {
-      redis.mgetBuffer = mgetBuffer
+    const restorePoll = interceptPoll(redis, async (poll, ...args) => {
+      restorePoll()
       await redis.set(toDataKey('polled'), stored('polled-value'))
       await redis.unlink(toLockKey('polled'))
-      const response = await mgetBuffer(...keys)
-      captured.resolve()
-      await release.promise
-      return response
-    }) as typeof redis.mgetBuffer
+      // Hold the value read that follows this poll until the invalidate completes.
+      redis.getBuffer = async (key) => {
+        redis.getBuffer = getBuffer
+        const response = await getBuffer(key)
+        captured.resolve()
+        await release.promise
+        return response
+      }
+      return poll(...args)
+    })
     const pending = cache.get()
     await captured.promise
     await cache.invalidate()
@@ -762,7 +767,7 @@ test('Memory: a background batch refresh replaces a still-fresh secondary once d
   assert.equal(reads.count, 0)
 })
 
-test('Memory: a cold-poll MGET failure releases read tracking before the direct fallback', async (t) => {
+test('Memory: a cold-poll failure releases read tracking before the direct fallback', async (t) => {
   let trackedDuringFallback = -1
   const { redis, memory, cache } = memoryHarness<string>(
     t,
@@ -777,11 +782,10 @@ test('Memory: a cold-poll MGET failure releases read tracking before the direct 
     { pollInterval: 0.005 },
   )
   await redis.set(toLockKey('poll-err'), 'other-owner', 'PX', 5000)
-  const mgetBuffer = redis.mgetBuffer.bind(redis)
-  redis.mgetBuffer = async () => {
-    redis.mgetBuffer = mgetBuffer
-    throw new Error('poll mgetBuffer down')
-  }
+  const restorePoll = interceptPoll(redis, async () => {
+    restorePoll()
+    throw new Error('poll down')
+  })
   assert.equal(await cache.get(), 'direct')
   assert.equal(trackedDuringFallback, 0)
   assert.equal(memory.entryCount, 0)

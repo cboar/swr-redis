@@ -8,6 +8,7 @@ import { DEFAULTS } from '../src/options.ts'
 import { SwrTimeoutError, type SwrEvent } from '../src/index.ts'
 import { encodeEnvelope } from './helpers/envelope.ts'
 import { holdLock, interceptAcquire } from './helpers/acquire.ts'
+import { interceptPoll, pollReply } from './helpers/poll.ts'
 import { COOLDOWN_MARKER } from '../src/lock.ts'
 import { createFakeRedis } from './fake-redis.ts'
 import { tick, useRedisClock } from './helpers/clock.ts'
@@ -65,7 +66,7 @@ test(
 )
 
 test(
-  'Cold polling: sleeps first and uses one atomic mgetBuffer per tick',
+  'Cold polling: sleeps first, polls with one script per tick, and reads the value once',
   { timeout: 2000 },
   async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] })
@@ -75,20 +76,19 @@ test(
     await holdLock(redis, lockKey('passive'), 5000)
     const evals = redis.evalCallCount
     const sets = redis.setCallCount
-    let initialReads = 0
+    let dataReads = 0
     let pollSnapshots = 0
     let lockGets = 0
     const getBuffer = redis.getBuffer.bind(redis)
-    const mgetBuffer = redis.mgetBuffer.bind(redis)
     const get = redis.get.bind(redis)
     redis.getBuffer = async (key) => {
-      initialReads++
+      dataReads++
       return getBuffer(key)
     }
-    redis.mgetBuffer = (async (...keys: string[]) => {
+    interceptPoll(redis, (poll, ...args) => {
       pollSnapshots++
-      return mgetBuffer(...keys)
-    }) as typeof redis.mgetBuffer
+      return poll(...args)
+    })
     redis.get = async (key) => {
       lockGets++
       return get(key)
@@ -105,7 +105,7 @@ test(
     }).cache({ key: 'passive', fetch: async () => assert.fail('passive waiter must not fetch') })
     const pending = cache.get()
     await waiting.promise
-    assert.equal(initialReads, 1)
+    assert.equal(dataReads, 1)
     assert.equal(pollSnapshots, 0)
     await tick(t, redis, 9)
     assert.equal(pollSnapshots, 0)
@@ -114,14 +114,16 @@ test(
     await tick(t, redis, 10)
     assert.equal(pollSnapshots, 2)
     assert.equal(lockGets, 0)
-    assert.equal(redis.evalCallCount - evals, 1)
+    assert.equal(dataReads, 1, 'polls read only the header')
+    assert.equal(redis.evalCallCount - evals, 1 + pollSnapshots)
     assert.equal(redis.setCallCount - sets, 0)
     await redis.set(dataKey('passive'), envelope('committed', 5000))
     await redis.unlink(lockKey('passive'))
     await tick(t, redis, 10)
     assert.equal(await pending, 'committed')
     assert.equal(pollSnapshots, 3)
-    assert.equal(redis.evalCallCount - evals, 1)
+    assert.equal(dataReads, 2, 'the resolving poll reads the value')
+    assert.equal(redis.evalCallCount - evals, 1 + pollSnapshots)
     assert.equal(redis.setCallCount - sets, 1, 'the test write')
     assert.deepEqual(events, [
       { type: 'miss', key: 'passive', action: 'wait' },
@@ -185,11 +187,10 @@ for (const failureStrategy of ['availability', 'protect-source'] as const) {
       useRedisClock(t, redis)
       await holdLock(redis, lockKey('timeout'), 5000)
       let pollSnapshots = 0
-      const origMget = redis.mgetBuffer.bind(redis)
-      redis.mgetBuffer = (async (...keys: string[]) => {
+      interceptPoll(redis, (poll, ...args) => {
         pollSnapshots++
-        return origMget(...keys)
-      }) as typeof redis.mgetBuffer
+        return poll(...args)
+      })
       const waiting = Promise.withResolvers<void>()
       const events: SwrEvent[] = []
       const cache = createTestClient({
@@ -344,17 +345,16 @@ for (const { name, freshUntilMs, expiresAtMs, accepted, inMemory } of [
     await holdLock(redis, lockKey('deadline'), 5000)
     const stored = envelope(null, freshUntilMs, expiresAtMs)
     let pollCalls = 0
-    const mgetBuffer = redis.mgetBuffer.bind(redis)
-    redis.mgetBuffer = (async (...keys: string[]) => {
+    interceptPoll(redis, async (poll, ...args) => {
       pollCalls++
-      if (pollCalls === 1) {
-        // First poll observes `stored` while lock is still held; queue replacement for tick 2.
+      // The first poll observes `stored` while the lock is still held; the second a replacement.
+      if (pollCalls === 1) await redis.set(dataKey('deadline'), stored)
+      if (pollCalls === 2) {
         await redis.set(dataKey('deadline'), envelope('replacement', 5000))
         await redis.unlink(lockKey('deadline'))
-        return [stored, Buffer.from('owner')]
       }
-      return mgetBuffer(...keys)
-    }) as typeof redis.mgetBuffer
+      return poll(...args)
+    })
     const cache = createTestClient({
       redis,
       memory: true,
@@ -400,7 +400,7 @@ test(
       reads++
       return reads === 1 ? null : stored
     }
-    redis.mgetBuffer = async () => [stored, null]
+    interceptPoll(redis, async () => pollReply(stored))
     const cache = createTestClient({
       redis,
       memory: { maxTtl: 1 },
@@ -422,7 +422,7 @@ for (const { name, freshUntilMs, expected } of [
   { name: 'rejects exact freshness boundary', freshUntilMs: 7000, expected: 'stale' },
   { name: 'rejects already stale writer deadline', freshUntilMs: 6900, expected: 'stale' },
 ]) {
-  test(`Stale atomic MGET poll: ${name}`, { timeout: 2000 }, async (t) => {
+  test(`Stale poll: ${name}`, { timeout: 2000 }, async (t) => {
     const redis = createFakeRedis(7000)
     useRedisClock(t, redis)
     const key = 'stale-deadline'
@@ -430,15 +430,14 @@ for (const { name, freshUntilMs, expected } of [
     await holdLock(redis, lockKey(key), 5000)
     const replacement = envelope(null, freshUntilMs, 10_000)
     let pollSnapshots = 0
-    const mgetBuffer = redis.mgetBuffer.bind(redis)
-    redis.mgetBuffer = (async (...keys: string[]) => {
+    interceptPoll(redis, async (poll, ...args) => {
       pollSnapshots++
       if (pollSnapshots === 1) {
         await redis.set(dataKey(key), replacement)
         await redis.unlink(lockKey(key))
       }
-      return mgetBuffer(...keys)
-    }) as typeof redis.mgetBuffer
+      return poll(...args)
+    })
     const cache = createTestClient({
       redis,
       staleWait: 10,
@@ -449,9 +448,51 @@ for (const { name, freshUntilMs, expected } of [
       fetch: async () => assert.fail('loser must not fetch'),
     })
     assert.equal(await cache.get(), expected)
-    // Atomic MGET resolves or falls back in a single snapshot with no extra re-read.
+    // One poll resolves or falls back with no extra poll.
     assert.equal(pollSnapshots, 1)
   })
+}
+
+for (const waiter of ['stale', 'cold'] as const) {
+  test(
+    `Poll gap: a ${waiter} waiter whose GET loses the entry the script saw polls again, ignoring the free lock`,
+    { timeout: 2000 },
+    async (t) => {
+      const redis = createFakeRedis(7000)
+      useRedisClock(t, redis)
+      const key = `gap:${waiter}`
+      if (waiter === 'stale') await redis.set(dataKey(key), envelope('stale', 6000, 20_000))
+      await holdLock(redis, lockKey(key), 5000)
+      const fresh = envelope('fresh', 9000, 20_000)
+      let acquires = 0
+      interceptAcquire(redis, (acquire, ...args) => {
+        acquires++
+        return acquire(...args)
+      })
+      let pollSnapshots = 0
+      interceptPoll(redis, async (poll, ...args) => {
+        // The script sees a fresh entry and a free lock; the GET still reads the old data key.
+        if (++pollSnapshots === 1) return pollReply(fresh)
+        await redis.set(dataKey(key), fresh)
+        await redis.unlink(lockKey(key))
+        return poll(...args)
+      })
+      const events: SwrEvent[] = []
+      const cache = createTestClient({
+        redis,
+        staleWait: 10,
+        pollInterval: 0.001,
+        onEvent: (event) => events.push(event),
+      }).cache({ key, fetch: async () => assert.fail('waiter must not fetch') })
+      assert.equal(await cache.get(), 'fresh')
+      assert.equal(pollSnapshots, 2)
+      assert.equal(acquires, 1)
+      assert.deepEqual(
+        events.map((event) => (event.type === 'wait' ? event.outcome : event.type)),
+        [waiter === 'stale' ? 'hit' : 'miss', 'resolved'],
+      )
+    },
+  )
 }
 
 for (const scenario of ['timeout', 'unlocked'] as const) {
@@ -487,11 +528,10 @@ for (const scenario of ['timeout', 'unlocked'] as const) {
       })
 
       if (scenario === 'unlocked') {
-        const origMget = redis.mgetBuffer.bind(redis)
-        redis.mgetBuffer = (async (...keys: string[]) => {
+        interceptPoll(redis, async (poll, ...args) => {
           await redis.unlink(lockKey(key))
-          return origMget(...keys)
-        }) as typeof redis.mgetBuffer
+          return poll(...args)
+        })
       }
 
       const cache = createTestClient({
