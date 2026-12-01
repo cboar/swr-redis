@@ -16,7 +16,7 @@ const { lock: toLockKey } = createRedisKeys(DEFAULTS.prefix)
 
 for (const [client, connect] of integrationClients) {
   test(
-    `Integration (${client}): every script recovers after SCRIPT FLUSH`,
+    `Integration (${client}): cache scripts recover after SCRIPT FLUSH`,
     { timeout: 5000 },
     async (t) => {
       const observer = await connectRedis(t)

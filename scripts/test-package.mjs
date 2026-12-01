@@ -15,8 +15,6 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const peerRange = (name) =>
-  JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).peerDependencies[name]
 const temporary = mkdtempSync(join(tmpdir(), 'swr-package-'))
 
 const peerTargets = [
@@ -98,9 +96,41 @@ try {
   const tarballPath = join(temporary, tarball)
   const testedVersions = []
 
+  // The core, v8, and JSON codecs must work without the optional bson, msgpackr, and redis peers.
+  const minimalDir = join(temporary, 'consumer-minimal')
+  const installed = installPackage(tarballPath, minimalDir, [['ioredis', 'ioredis']])
+  runConsumer(minimalDir, 'minimal-consumer.mjs')
+
+  const manifest = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'))
+  assert.equal(manifest.name, 'swr-redis')
+  assert.equal(manifest.main, './dist/index.js')
+  assert.equal(manifest.types, './dist/index.d.ts')
+  assert.equal(manifest.peerDependencies?.ioredis, '^5.11.1 || ^6.0.0')
+  assert.equal(manifest.peerDependencies?.redis, '^5.6.0 || ^6.0.0')
+  for (const optional of ['ioredis', 'msgpackr', 'redis']) {
+    assert.equal(manifest.peerDependenciesMeta?.[optional]?.optional, true)
+  }
+  assert.equal(manifest.sideEffects, false)
+  for (const entry of Object.values(manifest.exports)) {
+    const mapPath = join(installed, `${entry.types}.map`)
+    const map = JSON.parse(readFileSync(mapPath, 'utf8'))
+    assert.deepEqual(
+      map.sources.map((source) => join(dirname(mapPath), source)),
+      [join(installed, entry.source)],
+    )
+  }
+  for (const file of readdirSync(join(installed, 'dist'), { recursive: true })) {
+    if (!file.endsWith('.map')) continue
+    const mapPath = join(installed, 'dist', file)
+    const map = JSON.parse(readFileSync(mapPath, 'utf8'))
+    for (const source of map.sources) {
+      assert.ok(readFileSync(join(dirname(mapPath), source), 'utf8'))
+    }
+  }
+
   for (const target of peerTargets) {
     const runDir = join(temporary, `consumer-${target.ioredis}`)
-    const installed = installPackage(tarballPath, runDir, [
+    installPackage(tarballPath, runDir, [
       ['bson', target.bson],
       ['ioredis', target.ioredis],
       ['msgpackr', 'msgpackr'],
@@ -109,42 +139,9 @@ try {
     const ioredisVersion = installedVersion(runDir, 'ioredis', target.ioredisMajor)
     const bsonVersion = installedVersion(runDir, 'bson', target.bsonMajor)
     testedVersions.push(`ioredis ${ioredisVersion} + bson ${bsonVersion}`)
-
-    const manifest = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'))
-    assert.equal(manifest.name, 'swr-redis')
-    assert.equal(manifest.main, './dist/index.js')
-    assert.equal(manifest.types, './dist/index.d.ts')
-    assert.equal(manifest.peerDependencies?.ioredis, '^5.11.1 || ^6.0.0')
-    assert.equal(manifest.peerDependencies?.redis, '^5.6.0 || ^6.0.0')
-    for (const optional of ['ioredis', 'msgpackr', 'redis']) {
-      assert.equal(manifest.peerDependenciesMeta?.[optional]?.optional, true)
-    }
-    assert.equal(manifest.sideEffects, false)
-    for (const entry of Object.values(manifest.exports)) {
-      const mapPath = join(installed, `${entry.types}.map`)
-      const map = JSON.parse(readFileSync(mapPath, 'utf8'))
-      assert.deepEqual(
-        map.sources.map((source) => join(dirname(mapPath), source)),
-        [join(installed, entry.source)],
-      )
-    }
-    for (const file of readdirSync(join(installed, 'dist'), { recursive: true })) {
-      if (!file.endsWith('.map')) continue
-      const mapPath = join(installed, 'dist', file)
-      const map = JSON.parse(readFileSync(mapPath, 'utf8'))
-      for (const source of map.sources) {
-        assert.ok(readFileSync(join(dirname(mapPath), source), 'utf8'))
-      }
-    }
-
     runConsumer(runDir, 'consumer.mjs')
     typecheck(runDir, 'consumer.ts')
   }
-
-  // The core, v8, and JSON codecs must work without the optional bson, msgpackr, and redis peers.
-  const minimalDir = join(temporary, 'consumer-minimal')
-  installPackage(tarballPath, minimalDir, [['ioredis', 'ioredis']])
-  runConsumer(minimalDir, 'minimal-consumer.mjs')
 
   for (const target of nodeRedisTargets) {
     const runDir = join(temporary, `consumer-${target.redis}`)
@@ -153,7 +150,9 @@ try {
       ['@types', '@types'],
     ])
     const redisVersion = installedVersion(runDir, 'redis', target.redisMajor)
-    if (target.minimum) assert.equal(`^${redisVersion}`, peerRange('redis').split(' || ')[0])
+    if (target.minimum) {
+      assert.equal(`^${redisVersion}`, manifest.peerDependencies.redis.split(' || ')[0])
+    }
     testedVersions.push(`redis ${redisVersion}`)
     runConsumer(runDir, 'node-redis-consumer.mjs')
     typecheck(runDir, 'node-redis-consumer.ts')

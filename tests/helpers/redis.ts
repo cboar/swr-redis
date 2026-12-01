@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { Redis, type RedisOptions } from 'ioredis'
 import { createClient } from 'redis'
 import { createClient as createMinimumClient } from 'redis-v5.6'
-import type { SwrClientOptions } from '../../src/index.ts'
+import type { SwrClientOptions, SwrNodeRedisClient } from '../../src/index.ts'
 
 const host = process.env.REDIS_HOST || '127.0.0.1'
 const port = Number(process.env.REDIS_PORT || 6379)
@@ -89,7 +89,7 @@ export async function connectNodeRedis(
   const key = (name: string) => keyPrefix + name
   return {
     client,
-    sendCommand(args: Args, options?: { typeMapping?: { 36: BufferConstructor } }) {
+    sendCommand(args: Args, options?: Parameters<SwrNodeRedisClient['sendCommand']>[1]) {
       const script = args[0] === 'EVAL' || args[0] === 'EVALSHA'
       const first = script ? 3 : 1
       const end = script ? first + Number(args[2]) : args.length
@@ -102,17 +102,15 @@ export async function connectNodeRedis(
     pttl: (name: string) => send<number>(['PTTL', key(name)]),
     set: (name: string, value: string | Buffer, ...rest: (string | number)[]) =>
       send(['SET', key(name), value, ...rest.map(String)]),
-    unlink: (...names: string[]) => send<number>(['UNLINK', ...names.map(key)]),
     pexpire: (name: string, ms: number) => send(['PEXPIRE', key(name), String(ms)]),
   }
 }
 
 /** Direct key access shared by both clients, alongside the client passed to createSwrClient. */
-export interface IntegrationRedis {
+interface IntegrationRedis {
   get(key: string): Promise<string | null>
   pttl(key: string): Promise<number>
   set(key: string, value: Buffer): Promise<unknown>
-  unlink(...keys: string[]): Promise<number>
 }
 
 export const integrationClients: readonly (readonly [

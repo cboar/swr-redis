@@ -4,7 +4,7 @@ import { COOLDOWN_MARKER, RedisLock } from '../../src/lock.ts'
 import type { SwrRedis } from '../../src/redis.ts'
 
 // Direct key access for assertions and setup, outside the port under test.
-export interface RawRedis {
+interface RawRedis {
   get(key: string): Promise<string | null>
   pttl(key: string): Promise<number>
   set(key: string, value: Buffer, mode: 'EX', seconds: number): Promise<unknown>
@@ -129,7 +129,7 @@ export function lockContract<Raw extends RawRedis>(
 
   contract(
     'COMMIT_AND_RELEASE_SCRIPT: rejects on mid-script Redis error without rollback',
-    async (redis, raw) => {
+    async (redis) => {
       const lock = new RedisLock(redis, 'lock:dataset:script-err')
 
       assert.equal(await lock.acquire(10000), 'acquired')
@@ -232,9 +232,9 @@ export function lockContract<Raw extends RawRedis>(
     const lock = new RedisLock(redis, 'lock:extend:1')
 
     await lock.acquire(10_000)
-    const before = Number(await raw.pttl(lock.key))
+    const before = await raw.pttl(lock.key)
     assert.equal(await redis.swrExtendLock(lock.key, Buffer.from('other-token'), 50_000), '0')
-    const afterWrongToken = Number(await raw.pttl(lock.key))
+    const afterWrongToken = await raw.pttl(lock.key)
     assert.ok(afterWrongToken <= before && afterWrongToken >= before - 2_000)
     assert.equal(await redis.swrExtendLock(lock.key, lock.token, 50_000), '1')
     await assertTtl(raw, lock.key, 50_000)

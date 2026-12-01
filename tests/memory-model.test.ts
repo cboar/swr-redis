@@ -92,17 +92,17 @@ function splitmix32(seed: number): () => number {
   }
 }
 
-const COMMANDS: readonly (keyof SwrRedis)[] = [
-  'getBuffer',
-  'unlink',
-  'swrAcquireLock',
-  'swrCooldownLock',
-  'swrExtendLock',
-  'swrCommitAndRelease',
-  'swrReleaseLock',
-  'swrSetAndClearLock',
-  'swrWaitSnapshotBuffer',
-]
+const COMMANDS = Object.keys({
+  getBuffer: true,
+  unlink: true,
+  swrAcquireLock: true,
+  swrCooldownLock: true,
+  swrExtendLock: true,
+  swrCommitAndRelease: true,
+  swrReleaseLock: true,
+  swrSetAndClearLock: true,
+  swrWaitSnapshotBuffer: true,
+} satisfies Record<keyof SwrRedis, true>) as (keyof SwrRedis)[]
 const LOSSY = [
   'getBuffer',
   'swrWaitSnapshotBuffer',
@@ -207,10 +207,10 @@ async function runOnce(
           reject,
         })
       })
-    const conn: any = {}
+    const conn = {} as Record<keyof SwrRedis, (...args: unknown[]) => Promise<unknown>>
     for (const cmdName of COMMANDS) {
-      conn[cmdName] = (...args: unknown[]) =>
-        enqueue(cmdName, args, () => (fake[cmdName] as Function).apply(fake, args))
+      conn[cmdName] = (...args) =>
+        enqueue(cmdName, args, () => Reflect.apply(fake[cmdName], fake, args))
     }
 
     const memory = createLruMemory({ maxEntries: 10 })
@@ -234,7 +234,7 @@ async function runOnce(
 
     const proc = { name, memory, entries, queue, constraints: { k1: 0, k2: 0 } } as Proc
     proc.internals = createClientInternals({
-      redis: conn,
+      redis: conn as SwrRedis,
       keys: redisKeys,
       memory,
       options: resolveClientOptions({

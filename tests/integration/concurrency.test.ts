@@ -47,8 +47,6 @@ for (const [client, connect] of integrationClients) {
       })
 
       const testKey = workerA.key(String(testId))
-      await redis.unlink(toDataKey(testKey), toLockKey(testKey))
-
       const promises = Array.from({ length: 50 }, (_, index) =>
         (index % 2 === 0 ? workerA : workerB).get(String(testId)),
       )
@@ -72,7 +70,6 @@ for (const [client, connect] of integrationClients) {
         const redis = await connect(t, uniquePrefix('cooldown'))
         if (!redis) return
         const lockKey = toLockKey('cooling')
-        await redis.unlink(toDataKey('cooling'), lockKey)
         if (phase === 'stale') {
           const now = Date.now()
           const timing = {

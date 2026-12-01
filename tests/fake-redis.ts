@@ -10,7 +10,7 @@ import {
   WAIT_SNAPSHOT_SCRIPT,
   type AcquireOutcome,
 } from '../src/lock.ts'
-import type { SwrNodeRedisClient, SwrRedis } from '../src/redis.ts'
+import type { SwrIoredisClient, SwrNodeRedisClient, SwrRedis } from '../src/redis.ts'
 
 // Captured before any test mocks Date.now with this fake's own clock (see useRedisClock).
 const realNow = Date.now
@@ -55,10 +55,6 @@ export class FakeRedis implements SwrRedis {
     this.currentTime += ms
   }
 
-  public clear(): void {
-    this.store.clear()
-  }
-
   private cleanExpired(key: string): KeyEntry | null {
     const entry = this.store.get(key)
     if (!entry) return null
@@ -84,7 +80,6 @@ export class FakeRedis implements SwrRedis {
   }
 
   private storeValue(key: string, value: string | Buffer | number, ...args: any[]): 'OK' | null {
-    const buf = Buffer.isBuffer(value) ? value : Buffer.from(String(value))
     let expiresAt: number | null = null
     let nx = false
 
@@ -105,7 +100,7 @@ export class FakeRedis implements SwrRedis {
       return null
     }
 
-    this.store.set(key, { value: buf, expiresAt })
+    this.store.set(key, { value: toBuffer(value), expiresAt })
     return 'OK'
   }
 
@@ -236,7 +231,7 @@ export function createFakeIoredis(initialTime?: number) {
       throw new Error('callBuffer is not supported by FakeRedis')
     },
     defineCommand() {},
-  })
+  }) satisfies SwrIoredisClient
 }
 
 // For the packed-package consumers that pass a node-redis client. Scripts are found by SHA1 and

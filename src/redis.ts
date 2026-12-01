@@ -73,96 +73,80 @@ type ScriptName = {
   [K in keyof SwrLockCommands]: K extends `${infer Name}Buffer` ? Name : K
 }[keyof SwrLockCommands]
 
+interface Script {
+  readonly lua: string
+  readonly sha: string
+  readonly numberOfKeys?: number
+}
+
+function script(lua: string, numberOfKeys?: number): Script {
+  return { lua, sha: createHash('sha1').update(lua).digest('hex'), numberOfKeys }
+}
+
+// ioredis defineCommand ignores sha; node-redis sends it with EVALSHA.
 const LOCK_SCRIPTS = {
-  swrAcquireLock: { numberOfKeys: 1, lua: ACQUIRE_LOCK_SCRIPT },
-  swrCooldownLock: { numberOfKeys: 1, lua: COOLDOWN_LOCK_SCRIPT },
-  swrExtendLock: { numberOfKeys: 1, lua: EXTEND_LOCK_SCRIPT },
-  swrCommitAndRelease: { lua: COMMIT_AND_RELEASE_SCRIPT },
-  swrReleaseLock: { numberOfKeys: 1, lua: RELEASE_LOCK_SCRIPT },
-  swrSetAndClearLock: { numberOfKeys: 2, lua: SET_AND_CLEAR_LOCK_SCRIPT },
-  swrWaitSnapshot: { numberOfKeys: 2, lua: WAIT_SNAPSHOT_SCRIPT },
-} satisfies Record<ScriptName, Parameters<SwrIoredisClient['defineCommand']>[1]>
+  swrAcquireLock: script(ACQUIRE_LOCK_SCRIPT, 1),
+  swrCooldownLock: script(COOLDOWN_LOCK_SCRIPT, 1),
+  swrExtendLock: script(EXTEND_LOCK_SCRIPT, 1),
+  swrCommitAndRelease: script(COMMIT_AND_RELEASE_SCRIPT),
+  swrReleaseLock: script(RELEASE_LOCK_SCRIPT, 1),
+  swrSetAndClearLock: script(SET_AND_CLEAR_LOCK_SCRIPT, 2),
+  swrWaitSnapshot: script(WAIT_SNAPSHOT_SCRIPT, 2),
+} satisfies Record<ScriptName, Script>
 
 const registeredClients = new WeakSet<SwrIoredisClient>()
 
-function registerLockCommands<R extends SwrIoredisClient>(redis: R) {
+function registerLockCommands(redis: SwrIoredisClient): SwrRedis {
   if (!registeredClients.has(redis)) {
     for (const [name, definition] of Object.entries(LOCK_SCRIPTS)) {
       redis.defineCommand(name, definition)
     }
     registeredClients.add(redis)
   }
-  return redis as R & SwrLockCommands
+  return redis as SwrIoredisClient & SwrLockCommands
 }
 
 const BUFFER_REPLIES = { typeMapping: { 36: Buffer } }
 
-interface Script {
-  readonly lua: string
-  readonly sha: string
-}
-
-function script(lua: string): Script {
-  return { lua, sha: createHash('sha1').update(lua).digest('hex') }
-}
-
-const ACQUIRE = script(ACQUIRE_LOCK_SCRIPT)
-const COOLDOWN = script(COOLDOWN_LOCK_SCRIPT)
-const EXTEND = script(EXTEND_LOCK_SCRIPT)
-const COMMIT = script(COMMIT_AND_RELEASE_SCRIPT)
-const RELEASE = script(RELEASE_LOCK_SCRIPT)
-const SET_AND_CLEAR = script(SET_AND_CLEAR_LOCK_SCRIPT)
-const WAIT_SNAPSHOT = script(WAIT_SNAPSHOT_SCRIPT)
-
 function nodeRedisCommands(redis: SwrNodeRedisClient): SwrRedis {
-  // `command` starts with ['EVALSHA', sha]; a script flush or failover drops the script cache.
-  async function run(script: Script, command: (string | Buffer)[]) {
+  // Scripts without a fixed numberOfKeys take the count as their first arg.
+  async function run<T>(script: Script, args: (string | Buffer)[]) {
+    if (script.numberOfKeys !== undefined) args.unshift(String(script.numberOfKeys))
     try {
-      return await redis.sendCommand(command, BUFFER_REPLIES)
+      return (await redis.sendCommand(['EVALSHA', script.sha, ...args], BUFFER_REPLIES)) as T
     } catch (err) {
+      // A script flush or failover drops the script cache.
       if (!(err instanceof Error && err.message.startsWith('NOSCRIPT'))) throw err
-      return redis.sendCommand(['EVAL', script.lua, ...command.slice(2)], BUFFER_REPLIES)
+      return (await redis.sendCommand(['EVAL', script.lua, ...args], BUFFER_REPLIES)) as T
     }
   }
 
-  async function status<T extends string>(script: Script, command: (string | Buffer)[]) {
-    return ((await run(script, command)) as Buffer).toString() as T
+  async function status<T extends string>(script: Script, args: (string | Buffer)[]) {
+    return (await run<Buffer>(script, args)).toString() as T
   }
 
   return {
     getBuffer: (key) => redis.sendCommand(['GET', key], BUFFER_REPLIES) as Promise<Buffer | null>,
     unlink: (keys) => redis.sendCommand(['UNLINK', ...keys]) as Promise<number>,
     swrAcquireLock: (lockKey, token, lockTtlMs) =>
-      status(ACQUIRE, ['EVALSHA', ACQUIRE.sha, '1', lockKey, token, String(lockTtlMs)]),
+      status(LOCK_SCRIPTS.swrAcquireLock, [lockKey, token, String(lockTtlMs)]),
     swrCooldownLock: (lockKey, token, cooldownMs) =>
-      status(COOLDOWN, ['EVALSHA', COOLDOWN.sha, '1', lockKey, token, String(cooldownMs)]),
+      status(LOCK_SCRIPTS.swrCooldownLock, [lockKey, token, String(cooldownMs)]),
     swrExtendLock: (lockKey, token, lockTtlMs) =>
-      status(EXTEND, ['EVALSHA', EXTEND.sha, '1', lockKey, token, String(lockTtlMs)]),
+      status(LOCK_SCRIPTS.swrExtendLock, [lockKey, token, String(lockTtlMs)]),
     swrCommitAndRelease: (numberOfKeys, args) => {
-      const command: (string | Buffer)[] = ['EVALSHA', COMMIT.sha, String(numberOfKeys)]
-      for (const arg of args) command.push(typeof arg === 'number' ? String(arg) : arg)
-      return status(COMMIT, command)
+      const scriptArgs: (string | Buffer)[] = [String(numberOfKeys)]
+      for (const arg of args) scriptArgs.push(typeof arg === 'number' ? String(arg) : arg)
+      return status(LOCK_SCRIPTS.swrCommitAndRelease, scriptArgs)
     },
-    swrReleaseLock: (lockKey, token) =>
-      status(RELEASE, ['EVALSHA', RELEASE.sha, '1', lockKey, token]),
+    swrReleaseLock: (lockKey, token) => status(LOCK_SCRIPTS.swrReleaseLock, [lockKey, token]),
     swrSetAndClearLock: (dataKey, lockKey, buffer, ttlMs) =>
-      status(SET_AND_CLEAR, [
-        'EVALSHA',
-        SET_AND_CLEAR.sha,
-        '2',
-        dataKey,
-        lockKey,
-        buffer,
-        String(ttlMs),
-      ]),
+      status(LOCK_SCRIPTS.swrSetAndClearLock, [dataKey, lockKey, buffer, String(ttlMs)]),
     swrWaitSnapshotBuffer: (dataKey, lockKey, lastHeaderByte) =>
-      run(WAIT_SNAPSHOT, [
-        'EVALSHA',
-        WAIT_SNAPSHOT.sha,
-        '2',
+      run<[Buffer, Buffer | null]>(LOCK_SCRIPTS.swrWaitSnapshot, [
         dataKey,
         lockKey,
         String(lastHeaderByte),
-      ]) as Promise<[Buffer, Buffer | null]>,
+      ]),
   }
 }
