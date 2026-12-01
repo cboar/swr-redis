@@ -15,7 +15,7 @@ By default, callers get cached values while one process refreshes stale entries.
 npm install swr-redis ioredis
 ```
 
-Install `msgpackr` as well if you use `msgpackrCodec()` below (`npm install msgpackr`).
+Install `msgpackr` as well if you use `msgpackrCodec()` below (`npm install msgpackr`). A connected node-redis client (`redis`) works in place of `ioredis`.
 
 ## Define a client and cache
 

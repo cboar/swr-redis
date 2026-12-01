@@ -1,6 +1,6 @@
 ---
 title: Configure clients and caches
-description: Option defaults and scopes, dynamic TTLs, the in-memory LRU cache, and advanced tuning for locks and ioredis timeouts.
+description: Option defaults and scopes, dynamic TTLs, the in-memory LRU cache, and advanced tuning for locks and Redis timeouts.
 ---
 
 Set shared defaults on `createSwrClient` and override them per cache on
@@ -14,7 +14,7 @@ Durations are in seconds.
 
 | Option | Set on | Description |
 | --- | --- | --- |
-| `redis` | Client | Required. Your `ioredis` connection. |
+| `redis` | Client | Required. Your `ioredis` or connected `redis` (node-redis) client. |
 | `prefix` | Client | Namespace isolating every Redis key written by this client. Default: `'default'`. |
 | `key` | Cache | Required. Static string, or `(context) => string`. |
 | `fetch` | Cache | Required. `(context, meta) => Promise<value>`. See [fetch results](/swr-redis/fetch-results/). |
@@ -112,13 +112,15 @@ sources, or set `0` to disable it.
 automatically until `fetch` settles or `fetchTimeout` fires). A longer
 `pollInterval` reduces Redis reads at the cost of extra wait latency.
 
-### Set ioredis command timeouts
+### Set Redis command timeouts
 
-Configure `commandTimeout` (in milliseconds) and `maxRetriesPerRequest` on your
-`ioredis` connection. Caller `signal` cancellation is checked between Redis
-commands rather than interrupting commands in flight, so these settings bound
-how long a stalled Redis command can block a call. A timed-out command is
-treated as a [Redis failure](/swr-redis/consistency/#failure-strategies).
+Configure `commandTimeout` (in milliseconds) and `maxRetriesPerRequest` on
+`ioredis`, or `socket.socketTimeout` on node-redis (`commandOptions.timeout`
+only covers commands waiting to be sent, not the reply). Caller `signal`
+cancellation is checked between Redis commands rather than interrupting
+commands in flight, so these settings bound how long a stalled Redis command
+can block a call. A timed-out command is treated as a
+[Redis failure](/swr-redis/consistency/#failure-strategies).
 
 For caches with large payloads, duplicate the connection with a longer timeout
 and create a second client sharing the same `prefix`:
