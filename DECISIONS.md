@@ -48,8 +48,11 @@ earlier commands if a later write in the commit script fails.
 
 ## Lock winners skip a second read
 
-Waiters read the data and lock together with one `MGET` to get a consistent
-snapshot. After acquiring the lock, the winner goes straight to the source to
+Waiters read the entry header and the lock together in one script to get a
+consistent snapshot, and only that reply decides anything about the lock. An
+acceptable header is followed by a plain `GET` for the value; if that returns
+nothing usable, the waiter polls again. Reading the value inside the script
+would copy a large value several times. After acquiring the lock, the winner goes straight to the source to
 save a Redis round trip on each refresh. A write between the read and acquisition
 can therefore trigger a redundant fetch and be overwritten. The same gap lets a
 caller repopulate a key after invalidation. A lagging source can make that

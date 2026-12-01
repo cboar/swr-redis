@@ -13,6 +13,7 @@ import { createFakeRedis } from './fake-redis.ts'
 import { decodeEnvelope, encodeEnvelope } from './helpers/envelope.ts'
 import { useRedisClock } from './helpers/clock.ts'
 import { createTestClient } from './helpers/client.ts'
+import { interceptPoll } from './helpers/poll.ts'
 
 const mapCodec: SwrCodec<Map<string, number>> = {
   encode: (value) => Buffer.from(JSON.stringify([...value])),
@@ -304,11 +305,8 @@ test('Custom codec handles empty payloads and nonzero-offset Uint8Array views cl
   // Also decode from a nonzero-offset view of the outer envelope buffer.
   const padded = Buffer.concat([Buffer.from([1, 2, 3]), viewBuf, Buffer.from([4, 5])])
   assert.deepEqual(decodeEnvelope(padded.subarray(3, 3 + viewBuf.byteLength), viewCodec), viewEnv)
-  // A truncated view must not read the deadlines from the backing buffer.
-  assert.throws(
-    () => readEnvelopeHeader(padded.subarray(3, 3 + ENVELOPE_HEADER_SIZE - 1)),
-    RangeError,
-  )
+  // A truncated view is unreadable and must not read the deadlines from the backing buffer.
+  assert.equal(readEnvelopeHeader(padded.subarray(3, 3 + ENVELOPE_HEADER_SIZE - 1)), undefined)
 })
 
 test('Codecs: a cache codec overrides the client codec', async () => {
@@ -375,7 +373,7 @@ test('Custom codec encoding failure starts a cooldown without populating Redis o
   assert.equal(await reader.get(), 'redis')
 })
 
-test('Header-first expiry check skips payload decoding for expired reads and stale poll ticks', async (t) => {
+test('Header-first expiry check skips payload decoding for expired reads and downloads for stale poll ticks', async (t) => {
   const redis = createFakeRedis(5000)
   useRedisClock(t, redis)
   const { data: dataKey, lock: lockKey } = createRedisKeys(DEFAULTS.prefix)
@@ -420,11 +418,18 @@ test('Header-first expiry check skips payload decoding for expired reads and sta
     ),
   )
   await redis.set(lockKey('stale-poll'), 'other-owner', 'PX', 5000)
-  const mgetBuffer = redis.mgetBuffer.bind(redis)
+  let downloads = 0
+  let downloadsBeforeCommit = 0
+  const getBuffer = redis.getBuffer.bind(redis)
+  redis.getBuffer = async (key) => {
+    if (key === dataKey('stale-poll')) downloads++
+    return getBuffer(key)
+  }
   let pollTicks = 0
-  redis.mgetBuffer = (async (...keys: string[]) => {
+  interceptPoll(redis, async (poll, ...args) => {
     pollTicks++
     if (pollTicks === 3) {
+      downloadsBeforeCommit = downloads
       await redis.set(
         dataKey('stale-poll'),
         encodeEnvelope(
@@ -434,8 +439,8 @@ test('Header-first expiry check skips payload decoding for expired reads and sta
       )
       await redis.unlink(lockKey('stale-poll'))
     }
-    return mgetBuffer(...keys)
-  }) as typeof redis.mgetBuffer
+    return poll(...args)
+  })
 
   const staleCache = swr.cache({
     key: 'stale-poll',
@@ -446,6 +451,9 @@ test('Header-first expiry check skips payload decoding for expired reads and sta
   assert.equal(pollTicks, 3)
   // 1 decode for initial stale value + 1 decode for final fresh value; 2 skipped stale poll ticks.
   assert.equal(decodes, 2)
+  // Only the initial read downloads the stale entry; the resolving poll downloads the fresh one.
+  assert.equal(downloadsBeforeCommit, 1)
+  assert.equal(downloads, 2)
 })
 
 test('Synchronous decoder crossing deadlines keeps the pre-decode read admission', async (t) => {
@@ -522,11 +530,10 @@ for (const [path, fault, expectedEvents] of [
           ),
         )
       }
-      const mgetBuffer = redis.mgetBuffer.bind(redis)
-      redis.mgetBuffer = (async (...keys: string[]) => {
+      interceptPoll(redis, async (poll, ...args) => {
         await redis.set(data(key), broken)
-        return mgetBuffer(...keys)
-      }) as typeof redis.mgetBuffer
+        return poll(...args)
+      })
     }
 
     let fetches = 0
@@ -620,9 +627,8 @@ for (const [format, corrupt] of UNREADABLE_FORMATS) {
       events.length = 0
       await redis.set(data('k'), unreadable)
       await redis.set(lock('k'), 'other-owner', 'PX', 5000)
-      const mgetBuffer = redis.mgetBuffer.bind(redis)
       let polls = 0
-      redis.mgetBuffer = (async (...keys: string[]) => {
+      interceptPoll(redis, async (poll, ...args) => {
         if (++polls === 2) {
           await redis.set(
             data('k'),
@@ -635,8 +641,8 @@ for (const [format, corrupt] of UNREADABLE_FORMATS) {
           )
           await redis.unlink(lock('k'))
         }
-        return mgetBuffer(...keys)
-      }) as typeof redis.mgetBuffer
+        return poll(...args)
+      })
       assert.equal(await cache.get(), 'committed')
       assert.deepEqual(events, [
         'unreadable_entry:warn:k',

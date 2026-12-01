@@ -12,6 +12,7 @@ import { COOLDOWN_MARKER, registerLockCommands } from '../src/lock.ts'
 import { DEFAULTS } from '../src/options.ts'
 import { createFakeRedis } from './fake-redis.ts'
 import { holdLock } from './helpers/acquire.ts'
+import { interceptPoll } from './helpers/poll.ts'
 import { tick, useRedisClock } from './helpers/clock.ts'
 import { gateCommand } from './helpers/command-gate.ts'
 import { encodeEnvelope } from './helpers/envelope.ts'
@@ -436,7 +437,7 @@ test(
       dataKey('cooling'),
       encodeEnvelope({ value: 'stale', cachedAtMs: 0, freshUntilMs: 500, expiresAtMs: 10_000 }),
     )
-    redis.mgetBuffer = async () => assert.fail('must not poll')
+    interceptPoll(redis, async () => assert.fail('must not poll'))
     const events: SwrEvent[] = []
     const cache = createTestClient({
       redis,

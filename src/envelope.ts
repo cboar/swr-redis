@@ -2,6 +2,8 @@ import zlib from 'node:zlib'
 import type { ResolvedCompression } from './options.ts'
 import type { SwrCodec, SwrEntryTiming } from './types.ts'
 
+export type Accept = 'fresh' | 'usable'
+
 export interface Envelope<T> {
   readonly value: T
   readonly timing: SwrEntryTiming
@@ -11,6 +13,7 @@ type EnvelopeHeader = NonNullable<ReturnType<typeof readEnvelopeHeader>>
 
 // Layout: u8 version, u8 flags, u16 header length, u8 compression, 3 reserved bytes, then
 // big-endian float64 freshUntilMs, expiresAtMs, cachedAtMs. Deadline offsets never move.
+// Waiters read only this prefix, so every field needed to accept an entry must live in it.
 export const ENVELOPE_HEADER_SIZE = 32
 const FORMAT_VERSION = 1
 // Flag bits 0-3 must be understood; none are defined yet.
@@ -18,8 +21,10 @@ const MUST_UNDERSTAND_FLAGS = 0x0f
 const COMPRESSION_NONE = 0
 const COMPRESSION_DEFLATE = 1
 
-// Returns undefined for a format this reader doesn't understand.
+// Accepts a full entry or just its header. Returns undefined for a format this reader doesn't
+// understand.
 export function readEnvelopeHeader(buffer: Uint8Array) {
+  if (buffer.byteLength < ENVELOPE_HEADER_SIZE) return undefined
   const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength)
   const headerLength = view.getUint16(2)
   const compression = view.getUint8(4)
@@ -41,6 +46,10 @@ export function readEnvelopeHeader(buffer: Uint8Array) {
       expiresAtMs: view.getFloat64(16),
     }),
   }
+}
+
+export function isAcceptable(timing: SwrEntryTiming, accept: Accept, now: number) {
+  return now < (accept === 'fresh' ? timing.freshUntilMs : timing.expiresAtMs)
 }
 
 export function encodeEnvelope<T>(

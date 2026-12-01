@@ -90,7 +90,13 @@ function splitmix32(seed: number): () => number {
   }
 }
 
-const LOSSY = ['getBuffer', 'mgetBuffer', 'swrAcquireLock', 'unlink', 'swrCommitAndRelease']
+const LOSSY = [
+  'getBuffer',
+  'swrWaitSnapshotBuffer',
+  'swrAcquireLock',
+  'unlink',
+  'swrCommitAndRelease',
+]
 const RESENT = ['swrAcquireLock', 'swrCommitAndRelease', 'swrSetAndClearLock', 'unlink']
 
 function faultFor(faults: Faults, name: string, r: number): Fault {
@@ -189,11 +195,13 @@ async function runOnce(
     const conn: any = {
       defineCommand: (cmdName: string, definition: { lua: string; numberOfKeys?: number }) => {
         fake.defineCommand(cmdName, definition)
-        const run = (fake as any)[cmdName]
-        conn[cmdName] = (...args: unknown[]) => enqueue(cmdName, args, () => run(...args))
+        for (const variant of [cmdName, `${cmdName}Buffer`]) {
+          const run = (fake as any)[variant]
+          conn[variant] = (...args: unknown[]) => enqueue(variant, args, () => run(...args))
+        }
       },
     }
-    for (const cmdName of ['getBuffer', 'mgetBuffer', 'unlink'] as const) {
+    for (const cmdName of ['getBuffer', 'unlink'] as const) {
       conn[cmdName] = (...args: unknown[]) =>
         enqueue(cmdName, args, () => (fake[cmdName] as Function).apply(fake, args))
     }

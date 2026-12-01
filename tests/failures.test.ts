@@ -4,6 +4,7 @@ import { setImmediate } from 'node:timers/promises'
 import { SwrRedisError, SwrTimeoutError, type SwrCodec, type SwrEvent } from '../src/index.ts'
 import { COOLDOWN_MARKER, registerLockCommands } from '../src/lock.ts'
 import { failAcquire, interceptAcquire, type Acquire } from './helpers/acquire.ts'
+import { interceptPoll, pollReply } from './helpers/poll.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import { DEFAULTS } from '../src/options.ts'
 import { createFakeRedis } from './fake-redis.ts'
@@ -185,7 +186,7 @@ for (const stage of ['acquire', 'poll'] as const) {
     if (stage === 'acquire') interceptAcquire(redis, failAtExpiry)
     else {
       await redis.set(toLockKey('redis-expiry'), 'owner', 'PX', 5000)
-      redis.mgetBuffer = failAtExpiry
+      interceptPoll(redis, failAtExpiry)
     }
     await assert.rejects(cache.get(), SwrRedisError)
   })
@@ -206,7 +207,7 @@ for (const failure of ['read', 'acquire', 'poll'] as const) {
         else if (failure === 'acquire') failAcquire(redis, err)
         else {
           await redis.set(toLockKey('redis-failure'), 'other-owner', 'PX', 5000)
-          redis.mgetBuffer = fail
+          interceptPoll(redis, fail)
         }
         let fetches = 0
         const events: SwrEvent[] = []
@@ -287,9 +288,9 @@ for (const failureStrategy of ['availability', 'protect-source'] as const) {
             acquireCalls++
             return acquire(...args)
           })
-          redis.mgetBuffer = async () => {
+          interceptPoll(redis, async () => {
             throw failure
-          }
+          })
         }
         assert.equal(await cache.get(), snapshot)
         assert.equal(fetches, 0)
@@ -575,20 +576,20 @@ for (const phase of ['cold', 'stale'] as const) {
   )
 }
 
-// A successful MGET and a failed one hit separate abort checks; each case would otherwise
+// A successful poll and a failed one hit separate abort checks; each case would otherwise
 // steal the lock, serve a hit, or serve stale data.
-for (const [phase, mgetOutcome] of [
+for (const [phase, pollOutcome] of [
   ['cold', 'unlocked'],
   ['stale', 'hit'],
   ['stale', 'redis_error'],
 ] as const) {
   test(
-    `AbortSignal: abort during an in-flight ${phase} poll MGET (${mgetOutcome}) awaits the reply, then rejects without acting on it`,
+    `AbortSignal: abort during an in-flight ${phase} poll (${pollOutcome}) awaits the reply, then rejects without acting on it`,
     { timeout: 2000 },
     async (t) => {
       const redis = createFakeRedis(1000)
       useRedisClock(t, redis)
-      const key = `abort-mget:${phase}:${mgetOutcome}`
+      const key = `abort-poll:${phase}:${pollOutcome}`
       const events: SwrEvent[] = []
       const cache = createTestClient({
         redis,
@@ -620,25 +621,32 @@ for (const [phase, mgetOutcome] of [
         freshUntilMs: 6000,
         expiresAtMs: 20_000,
       })
-      const gatedMget = gateCommand(async () => {
-        if (mgetOutcome === 'redis_error') throw new Error('mget failed')
-        return mgetOutcome === 'hit' ? [fresh, null] : [null, null]
+      const gatedPoll = gateCommand(async () => {
+        if (pollOutcome === 'redis_error') throw new Error('poll failed')
+        return pollReply(pollOutcome === 'hit' ? fresh : null)
       }, 'before execution')
-      redis.mgetBuffer = gatedMget.command as typeof redis.mgetBuffer
+      interceptPoll(redis, gatedPoll.command)
+      let dataReads = 0
+      const getBuffer = redis.getBuffer.bind(redis)
+      redis.getBuffer = async (dataKey) => {
+        dataReads++
+        return getBuffer(dataKey)
+      }
 
       const controller = new AbortController()
-      const reason = new Error(`cancelled-${phase}-${mgetOutcome}`)
+      const reason = new Error(`cancelled-${phase}-${pollOutcome}`)
       const pending = cache.get(undefined, { signal: controller.signal })
-      await gatedMget.entered
+      await gatedPoll.entered
       controller.abort(reason)
       let settled = false
       void pending.catch(() => (settled = true))
       await setImmediate()
       assert.equal(settled, false, 'the in-flight reply is awaited')
-      gatedMget.release()
+      gatedPoll.release()
 
       await assert.rejects(pending, (err) => err === reason)
       assert.equal(acquireCalls, 1, 'only the initial acquire ran')
+      assert.equal(dataReads, 1, 'only the initial read ran')
       assert.deepEqual(
         events.map((event) => (event.type === 'wait' ? `wait:${event.outcome}` : event.type)),
         [phase === 'cold' ? 'miss' : 'hit', 'wait:cancelled'],
@@ -666,11 +674,10 @@ for (const acquireOutcome of ['acquired', 'contended', 'lost_reply'] as const) {
       })
 
       await redis.set(toLockKey(key), 'expired-owner', 'PX', 5000)
-      const origMget = redis.mgetBuffer.bind(redis)
-      redis.mgetBuffer = (async (...keys: string[]) => {
+      interceptPoll(redis, async (poll, ...args) => {
         await redis.unlink(toLockKey(key))
-        return origMget(...keys)
-      }) as typeof redis.mgetBuffer
+        return poll(...args)
+      })
 
       let acquireCalls = 0
       interceptAcquire(redis, (acquire, lockKey, token, ttlMs) => {
@@ -797,7 +804,7 @@ for (const [phase, acquireOutcome] of [
           encodeEnvelope({ value: 'stale', cachedAtMs: 0, freshUntilMs: 500, expiresAtMs: 20_000 }),
         )
       }
-      redis.mgetBuffer = async () => assert.fail('aborted initial lock must not poll')
+      interceptPoll(redis, async () => assert.fail('aborted initial lock must not poll'))
 
       const gatedAcquire = gateCommand(
         async (acquire: Acquire, lockKey: string, token: Buffer, ttlMs: number) => {

@@ -62,7 +62,7 @@ test(
     )
     await observer.unlink(`${keyPrefix}${lockKey('order')}`)
 
-    // A waiter polls the prefixed data and lock keys with one MGET and resolves on commit.
+    // A waiter polls the prefixed data and lock keys with one script and resolves on commit.
     await observer.set(`${keyPrefix}${lockKey('polled')}`, 'other-owner', 'PX', 5000)
     const polled = swr.cache<string>({
       key: 'polled',
