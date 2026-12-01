@@ -43,9 +43,9 @@ const compatVariants = [
       connectNodeRedis(t, { keyPrefix: uniquePrefix('lock-compat'), RESP: 2, version: 'latest' }),
   ],
   [
-    'node-redis minimum, RESP2',
+    'node-redis minimum, RESP3',
     (t: test.TestContext) =>
-      connectNodeRedis(t, { keyPrefix: uniquePrefix('lock-compat'), RESP: 2, version: 'minimum' }),
+      connectNodeRedis(t, { keyPrefix: uniquePrefix('lock-compat'), RESP: 3, version: 'minimum' }),
   ],
 ] as const
 

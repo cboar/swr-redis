@@ -114,13 +114,24 @@ automatically until `fetch` settles or `fetchTimeout` fires). A longer
 
 ### Set Redis command timeouts
 
-Configure `commandTimeout` (in milliseconds) and `maxRetriesPerRequest` on
-`ioredis`, or `socket.socketTimeout` on node-redis (`commandOptions.timeout`
-only covers commands waiting to be sent, not the reply). Caller `signal`
-cancellation is checked between Redis commands rather than interrupting
-commands in flight, so these settings bound how long a stalled Redis command
-can block a call. A timed-out command is treated as a
+Caller `signal` cancellation is checked between Redis commands rather than
+interrupting commands in flight, so your client's settings bound how long a
+stalled Redis command can block a call. A timed-out command is treated as a
 [Redis failure](/swr-redis/consistency/#failure-strategies).
+
+- **ioredis.** Set `commandTimeout` (in milliseconds) and `maxRetriesPerRequest`.
+- **node-redis.** `commandOptions.timeout` only bounds a command waiting to be
+  sent. On 6.4+, add `rejectInFlight: true` (experimental) so it also bounds a
+  stalled reply. `disableOfflineQueue: true` fails commands fast while
+  disconnected. Sentinel retries a command on a failed primary up to
+  `maxCommandRediscovers` times.
+- **Keep node-redis reconnecting.** `socket.socketTimeout` is an inactivity
+  timer, and the default `reconnectStrategy` does not reconnect after it fires,
+  so an idle client stays closed and every call is a Redis failure. Pair it with
+  a shorter `pingInterval`, or use a `reconnectStrategy` that always reconnects.
+
+A manual Sentinel failover can pause node-redis commands for longer than
+`lockTtl`; fetches finishing during it are returned but not cached.
 
 For caches with large payloads, duplicate the connection with a longer timeout
 and create a second client sharing the same `prefix`:

@@ -24,7 +24,7 @@ The examples below use `msgpackrCodec()`, which needs the optional peer
 [codecs](/swr-redis/codecs/) for zero-dependency and MongoDB options.
 
 The package is ESM-only, requires Node.js 24 or newer, and supports `ioredis`
-`^5.11.1 || ^6.0.0` or `redis` `^5.6.0 || ^6.0.0` (node-redis, connected first
+`^5.11.1 || ^6.0.0` or `redis` `^6.0.0` (node-redis, connected first
 with `await client.connect()`). Standalone Redis and Redis Sentinel are
 supported; Redis Cluster is not supported.
 

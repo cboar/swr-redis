@@ -94,7 +94,7 @@
   "peerDependencies": {
     "ioredis": "^5.11.1 || ^6.0.0",
     "msgpackr": "^2.1.4",
-    "redis": "^5.6.0 || ^6.0.0"
+    "redis": "^6.0.0"
   },
   "peerDependenciesMeta": {
     "ioredis": {
@@ -117,7 +117,7 @@
     "msgpackr": "^2.1.4",
     "prettier": "^3.10.1",
     "redis": "^6.4.0",
-    "redis-v5.6": "npm:redis@5.6.0",
+    "redis-v6.0": "npm:redis@6.0.0",
     "typescript": "^6.0.3"
   },
   "publishConfig": {

@@ -44,8 +44,7 @@ full refresh (up to `fetchTimeout`) even when holding stale data. Provide a
   `fetchTimeout`). Aborting rejects with `signal.reason` (never serves stale)
   and detaches the caller without aborting the shared fetch, so the cache still
   fills. Cancellation is checked between Redis commands; set
-  [client timeouts](/swr-redis/configuration/#set-redis-command-timeouts)
-  (`commandTimeout` on `ioredis`, or `socket.socketTimeout` on node-redis) to
+  [client timeouts](/swr-redis/configuration/#set-redis-command-timeouts) to
   bound stalled Redis calls.
 - **Failure cooldown (`failureCooldown`).** When a shared fetch fails or times
   out, the key rests for `failureCooldown` (default `1s`) so a failing source

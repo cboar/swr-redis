@@ -2,7 +2,7 @@ import type { TestContext } from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { Redis, type RedisOptions } from 'ioredis'
 import { createClient } from 'redis'
-import { createClient as createMinimumClient } from 'redis-v5.6'
+import { createClient as createMinimumClient } from 'redis-v6.0'
 import type { SwrClientOptions } from '../../src/index.ts'
 import type { NodeRedisOptions as SendOptions } from '../../src/redis.ts'
 
@@ -52,7 +52,7 @@ const createClients = { latest: createClient, minimum: createMinimumClient }
 
 export interface NodeRedisOptions {
   keyPrefix?: string
-  /** Defaults to the release's default: RESP3 from 6.0, RESP2 before. */
+  /** Defaults to RESP3. */
   RESP?: 2 | 3
   version?: keyof typeof createClients
 }
@@ -63,7 +63,7 @@ export async function connectNodeRedis(
   t: TestContext,
   { keyPrefix = '', RESP, version = 'latest' }: NodeRedisOptions = {},
 ) {
-  // The 5.x factories take the same options; only their generic defaults differ.
+  // The factories take the same options but come from separate @redis/client copies.
   const create = createClients[version] as typeof createClient
   const client = create({ ...(RESP && { RESP }), socket: { host, port, reconnectStrategy: false } })
   client.on('error', () => {})

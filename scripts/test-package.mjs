@@ -22,10 +22,9 @@ const peerTargets = [
   { ioredis: 'ioredis', ioredisMajor: 6, bson: 'bson', bsonMajor: 7 },
 ]
 
-// redis-v5.6 pins the oldest supported release, the first whose sendCommand applies the
-// client's commandOptions.
+// redis-v6.0 pins the oldest supported release.
 const nodeRedisTargets = [
-  { redis: 'redis-v5.6', redisMajor: 5, minimum: true },
+  { redis: 'redis-v6.0', redisMajor: 6, minimum: true },
   { redis: 'redis', redisMajor: 6 },
 ]
 
@@ -106,7 +105,7 @@ try {
   assert.equal(manifest.main, './dist/index.js')
   assert.equal(manifest.types, './dist/index.d.ts')
   assert.equal(manifest.peerDependencies?.ioredis, '^5.11.1 || ^6.0.0')
-  assert.equal(manifest.peerDependencies?.redis, '^5.6.0 || ^6.0.0')
+  assert.equal(manifest.peerDependencies?.redis, '^6.0.0')
   for (const optional of ['ioredis', 'msgpackr', 'redis']) {
     assert.equal(manifest.peerDependenciesMeta?.[optional]?.optional, true)
   }
@@ -151,7 +150,7 @@ try {
     ])
     const redisVersion = installedVersion(runDir, 'redis', target.redisMajor)
     if (target.minimum) {
-      assert.equal(`^${redisVersion}`, manifest.peerDependencies.redis.split(' || ')[0])
+      assert.equal(`^${redisVersion}`, manifest.peerDependencies.redis)
     }
     testedVersions.push(`redis ${redisVersion}`)
     runConsumer(runDir, 'node-redis-consumer.mjs')

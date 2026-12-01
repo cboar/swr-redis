@@ -283,16 +283,15 @@ for (const failureStrategy of ['availability', 'protect-source'] as const) {
 
 for (const failureStrategy of ['availability', 'protect-source'] as const) {
   test(
-    `Commit failure ${failureStrategy}: returns primary, releases lock, and next caller acquires`,
+    `Commit failure ${failureStrategy}: returns primary before the tracked release, and next caller acquires`,
     { timeout: 5000 },
     async () => {
       const redis = createFakeRedis(1000)
+      const release = gateCommand(redis.swrReleaseLock.bind(redis), 'before execution')
+      redis.swrReleaseLock = release.command
       let fetchCount = 0
-      const cache = createTestClient({
-        redis,
-        lockTtl: 10,
-        failureStrategy,
-      }).cache({
+      const swr = createTestClient({ redis, lockTtl: 10, failureStrategy })
+      const cache = swr.cache({
         key: 'commit-err-release',
         fetch: async () => `val-${++fetchCount}`,
       })
@@ -302,7 +301,15 @@ for (const failureStrategy of ['availability', 'protect-source'] as const) {
         throw new Error('Redis commit failed')
       }
 
-      assert.equal(await cache.get(), 'val-1')
+      const pending = cache.get()
+      await release.entered
+      assert.equal(await pending, 'val-1')
+      let drained = false
+      const draining = swr.drain().then(() => (drained = true))
+      await setImmediate()
+      assert.equal(drained, false, 'drain waits for the pending release')
+      release.release()
+      await draining
       assert.equal(await redis.get(toLockKey('commit-err-release')), null)
       // The next caller acquires immediately instead of waiting out the 10s lock.
       assert.equal(await cache.get(), 'val-2')
@@ -331,7 +338,8 @@ test(
   { timeout: 5000 },
   async () => {
     const redis = createFakeRedis(1000)
-    const cache = createTestClient({ redis, lockTtl: 5 }).cache({
+    const swr = createTestClient({ redis, lockTtl: 5 })
+    const cache = swr.cache({
       key: 'replacement-owner',
       fetch: async () => 'primary-ok',
     })
@@ -341,6 +349,7 @@ test(
       throw new Error('commit timed out')
     }
     assert.equal(await cache.get(), 'primary-ok')
+    await swr.drain()
     assert.equal(await redis.get(lockKey), 'new-owner-token')
   },
 )

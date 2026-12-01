@@ -52,7 +52,10 @@ createSwrClient({
   redis: createClient({ RESP: 3 }).withTypeMapping({ [RESP_TYPES.BLOB_STRING]: Buffer }),
   codec,
 })
-createSwrClient({ redis: createSentinel({ name: 'primary', sentinelRootNodes: [] }), codec })
+const sentinel = createSentinel({ name: 'primary', sentinelRootNodes: [] })
+createSwrClient({ redis: sentinel, codec })
+// @ts-expect-error Sentinel client leases are not supported; pass the Sentinel itself.
+createSwrClient({ redis: await sentinel.acquire(), codec })
 // @ts-expect-error node-redis cluster clients are not supported.
 createSwrClient({ redis: createCluster({ rootNodes: [] }), codec })
 
