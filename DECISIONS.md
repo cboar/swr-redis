@@ -32,7 +32,9 @@ only the caller can fix it. Schedules must still never land exactly on an expiry
 
 Generating the lock token before the first Redis call lets a retry restore the
 lock after a lost reply and lets cleanup release it even when acquisition was
-never acknowledged. Renewals extend by the full `lockTtl` without capping at
+never acknowledged. Releases are never awaited: a late one is harmless and a lost
+one only delays other callers by up to `lockTtl`, like a crashed fetcher.
+Renewals extend by the full `lockTtl` without capping at
 `fetchTimeout`, so the lock is still held when a timed-out fetch swaps it for
 the cooldown marker.
 

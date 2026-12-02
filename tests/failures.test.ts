@@ -750,13 +750,14 @@ for (const [phase, acquireOutcome] of [
       const events: SwrEvent[] = []
       let waitUntilCalls = 0
       let fetches = 0
-      const cache = createTestClient({
+      const swr = createTestClient({
         redis,
         onEvent: (e) => events.push(e),
         waitUntil: () => {
           waitUntilCalls++
         },
-      }).cache<string>({
+      })
+      const cache = swr.cache<string>({
         key,
         ttl: 5,
         fetch: async () => `fetched-${++fetches}`,
@@ -795,7 +796,8 @@ for (const [phase, acquireOutcome] of [
       gatedAcquire.release()
 
       await assert.rejects(pending, (err) => err === reason)
-      assert.equal(waitUntilCalls, 0)
+      assert.equal(waitUntilCalls, 1, 'only the release is handed to waitUntil')
+      await swr.drain()
       assert.deepEqual(events, [])
       assert.equal(fetches, 0)
       assert.equal(await redis.get(toLockKey(key)), null)
@@ -814,11 +816,12 @@ test(
       throw releaseErr
     }
     const events: SwrEvent[] = []
-    const cache = createTestClient({
+    const swr = createTestClient({
       redis,
       failureStrategy: 'protect-source',
       onEvent: (e) => events.push(e),
-    }).cache<string>({
+    })
+    const cache = swr.cache<string>({
       key: 'abort-release-fail',
       ttl: 5,
       fetch: async () => assert.fail('aborted initial lock must not fetch'),
@@ -842,6 +845,7 @@ test(
     gatedAcquire.release()
 
     await assert.rejects(pending, (err) => err === reason)
+    await swr.drain()
     assert.equal(events.length, 1)
     const [event] = events
     assert.ok(event?.type === 'error')

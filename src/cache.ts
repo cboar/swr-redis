@@ -268,16 +268,12 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       outcome = await lock.acquire(this.options.lockTtlMs)
     } catch (err) {
       // Redis may have granted the lock before the reply was lost.
-      const release = this.safeRelease(req, lock)
-      if (signal?.aborted) {
-        await release
-        throw signal.reason
-      }
-      this.client.track(release, req.waitUntil)
+      this.release(req, lock)
+      signal?.throwIfAborted()
       return { status: 'redis_error', err }
     }
     if (signal?.aborted) {
-      if (outcome === 'acquired') await this.safeRelease(req, lock)
+      if (outcome === 'acquired') this.release(req, lock)
       throw signal.reason
     }
     return outcome === 'acquired' ? { status: 'acquired', lock } : { status: outcome }
@@ -466,7 +462,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
   ) {
     // onEvent listeners run after tryLock and may abort the caller.
     if (req.signal?.aborted) {
-      await this.safeRelease(req, lock)
+      this.release(req, lock)
       throw req.signal.reason
     }
     const done = this.runRefresh(req, lock, trigger, stale)
@@ -519,7 +515,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     // A lost lock sends no write, so memory is left as it is.
     if (renewal.lost) return { kind: 'ok', result: fetched(prepared.value) }
     if (prepared.kind === 'no-cache') {
-      await this.safeRelease(req, lock)
+      this.release(req, lock)
       return { kind: 'ok', result: fetched(prepared.value) }
     }
     return { kind: 'ok', result: await this.commit(req, lock, prepared, trigger) }
@@ -528,7 +524,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
   private async endFailedRefresh(req: CacheRequest<Context>, lock: RedisLock, lockLost: boolean) {
     if (lockLost) return
     const { failureCooldownMs } = this.options
-    if (failureCooldownMs === 0) return this.safeRelease(req, lock)
+    if (failureCooldownMs === 0) return this.release(req, lock)
     try {
       // A false return means set() or invalidate() cleared the lock first, so no marker is needed.
       await lock.cooldown(failureCooldownMs)
@@ -676,8 +672,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       // protect-source because fetch already succeeded.
       memory.settle(pending, 'evict')
       this.emit?.(errorEvent('redis_error_fallback', req.key, { keys: [req.key], err }))
-      // Release in the background so the caller doesn't wait out a second Redis timeout.
-      this.client.track(this.safeRelease(req, lock), req.waitUntil)
+      this.release(req, lock)
       return fetched(value)
     }
 
@@ -707,12 +702,12 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     memory.settle(pending, 'populate')
   }
 
-  private async safeRelease(req: CacheRequest<Context>, lock: RedisLock) {
-    try {
-      await lock.release()
-    } catch (err) {
-      this.emit?.(errorEvent('lock_release_failure', req.key, { err }))
-    }
+  private release(req: CacheRequest<Context>, lock: RedisLock) {
+    const release = lock.release().then(
+      () => {},
+      (err: unknown) => this.emit?.(errorEvent('lock_release_failure', req.key, { err })),
+    )
+    this.client.track(release, req.waitUntil)
   }
 
   private prepareWrite<V>(
