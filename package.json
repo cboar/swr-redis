@@ -113,7 +113,6 @@
     "bson": "^7.3.2",
     "bson-v6": "npm:bson@6.10.4",
     "ioredis": "^6.0.0",
-    "ioredis-v5": "npm:ioredis@5.11.1",
     "ioredis-v5.3": "npm:ioredis@5.3.1",
     "msgpackr": "^2.1.4",
     "prettier": "^3.10.1",

@@ -27,11 +27,13 @@ export type NodeRedisOptions = { typeMapping?: { 36: BufferConstructor } }
 interface NodeRedisStandalone {
   readonly callBuffer?: undefined
   readonly getMasterNode?: undefined
+  readonly getSlotMaster?: undefined
   sendCommand(args: NodeRedisArgs, options?: NodeRedisOptions): Promise<unknown>
 }
 
 interface NodeRedisSentinel {
   readonly callBuffer?: undefined
+  readonly getSlotMaster?: undefined
   getMasterNode(): unknown
   sendCommand(
     isReadonly: boolean | undefined,

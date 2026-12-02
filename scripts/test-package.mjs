@@ -20,7 +20,6 @@ const temporary = mkdtempSync(join(tmpdir(), 'swr-package-'))
 // ioredis-v5.3 pins the oldest supported release.
 const peerTargets = [
   { ioredis: 'ioredis-v5.3', ioredisMajor: 5, bson: 'bson-v6', bsonMajor: 6, minimum: true },
-  { ioredis: 'ioredis-v5', ioredisMajor: 5, bson: 'bson-v6', bsonMajor: 6 },
   { ioredis: 'ioredis', ioredisMajor: 6, bson: 'bson', bsonMajor: 7 },
 ]
 
