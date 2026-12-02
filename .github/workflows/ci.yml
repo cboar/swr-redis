@@ -27,6 +27,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Run check suite
+        env:
+          MEMORY_MODEL_RUNS: '5000'
         run: npm run check
 
   integration:

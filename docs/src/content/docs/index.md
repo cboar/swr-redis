@@ -16,16 +16,24 @@ of querying your database in parallel.
 ## Install
 
 ```sh
+npm install swr-redis redis
+```
+
+`ioredis` is fully supported too. Install it instead and pass an `ioredis`
+client wherever the examples use `redis`:
+
+```sh
 npm install swr-redis ioredis
 ```
 
-The examples below use `msgpackrCodec()`, which needs the optional peer
-`msgpackr` (`^2.1.4`). Install it with `npm install msgpackr`. See
+The example below uses `msgpackrCodec()`, which needs the optional peer
+`msgpackr`. Install it with `npm install msgpackr`. See
 [codecs](/swr-redis/codecs/) for zero-dependency and MongoDB options.
 
-The package is ESM-only, requires Node.js 24 or newer, and supports `ioredis`
-`^5.11.1 || ^6.0.0`. It works with standalone Redis and Redis Sentinel. Redis
-Cluster is not supported.
+The package is ESM-only, requires Node.js 24 or newer, and supports `redis`
+(node-redis: call `client.connect()` first) or `ioredis`.
+Standalone Redis and Redis Sentinel are supported. Redis Cluster is not
+supported.
 
 ## Create a client
 
@@ -33,11 +41,13 @@ A client holds your Redis connection and defaults shared across its caches.
 Create one per connection and prefix.
 
 ```ts
-import { Redis } from 'ioredis'
+import { createClient } from 'redis'
 import { createSwrClient } from 'swr-redis'
 import { msgpackrCodec } from 'swr-redis/codecs/msgpackr'
 
-const redis = new Redis(process.env.REDIS_URL!)
+const redis = await createClient({ url: process.env.REDIS_URL })
+  .on('error', (err) => console.error('Redis client error', err))
+  .connect()
 
 const swr = createSwrClient({
   redis,
@@ -47,6 +57,9 @@ const swr = createSwrClient({
   stale: 480,
 })
 ```
+
+Later examples assume a `redis` client like this one and a `codec` such as
+`msgpackrCodec()`.
 
 `codec` serializes cached values. `prefix` namespaces every key the client
 writes. Use a distinct prefix for each application and environment that shares a

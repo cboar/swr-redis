@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { SwrTimeoutError, type SwrEvent } from '../src/index.ts'
 import { createRedisKeys } from '../src/keys.ts'
-import { COOLDOWN_MARKER, RedisLock, registerLockCommands } from '../src/lock.ts'
+import { COOLDOWN_MARKER, RedisLock } from '../src/lock.ts'
 import { DEFAULTS } from '../src/options.ts'
 import { createFakeRedis } from './fake-redis.ts'
 import { gateCommand } from './helpers/command-gate.ts'
@@ -15,21 +15,23 @@ const { data: toDataKey, lock: toLockKey } = createRedisKeys(DEFAULTS.prefix)
 
 lockContract(
   'RedisLock (fake Redis)',
-  async () => createFakeRedis(1000),
+  async () => {
+    const redis = createFakeRedis(1000)
+    return { redis, raw: redis }
+  },
   async (redis, _key, ms) => {
-    ;(redis as unknown as ReturnType<typeof createFakeRedis>).advanceTime(ms)
+    redis.advanceTime(ms)
   },
 )
 
 function trackRenewals(redis: ReturnType<typeof createFakeRedis>) {
-  const cmds = registerLockCommands(redis)
-  const extend = cmds.swrExtendLock.bind(redis)
+  const extend = redis.swrExtendLock.bind(redis)
   const ttls: number[] = []
-  cmds.swrExtendLock = (...args) => {
+  redis.swrExtendLock = (...args) => {
     ttls.push(args[2])
     return extend(...args)
   }
-  return { cmds, ttls }
+  return ttls
 }
 
 const unexpected = (what: string) => () => assert.fail(`unexpected ${what}`)
@@ -38,8 +40,8 @@ test('RedisLock.startRenewal: renews the full lockTtl every 40% of it, without a
   t.mock.timers.enable({ apis: ['setInterval'] })
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
-  const { cmds, ttls } = trackRenewals(redis)
-  const lock = new RedisLock(cmds, 'lock:heartbeat')
+  const ttls = trackRenewals(redis)
+  const lock = new RedisLock(redis, 'lock:heartbeat')
   await lock.acquire(100)
 
   const renewal = lock.startRenewal(100, {
@@ -65,13 +67,12 @@ test('RedisLock.startRenewal: reports renewal errors while active, keeps renewin
   t.mock.timers.enable({ apis: ['setInterval'] })
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
-  const cmds = registerLockCommands(redis)
-  const lock = new RedisLock(cmds, 'lock:renew-error')
+  const lock = new RedisLock(redis, 'lock:renew-error')
   await lock.acquire(100)
 
   let attempts = 0
   const lateRenewal = Promise.withResolvers<never>()
-  cmds.swrExtendLock = async () => {
+  redis.swrExtendLock = async () => {
     attempts++
     if (attempts === 3) return lateRenewal.promise
     throw new Error(`renew failed ${attempts}`)
@@ -100,8 +101,8 @@ test('RedisLock.startRenewal: a negative reply while active marks the lock lost 
   t.mock.timers.enable({ apis: ['setInterval'] })
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
-  const { cmds, ttls } = trackRenewals(redis)
-  const lock = new RedisLock(cmds, 'lock:lost')
+  const ttls = trackRenewals(redis)
+  const lock = new RedisLock(redis, 'lock:lost')
   await lock.acquire(100)
 
   let lost = 0
@@ -174,10 +175,9 @@ test('Lock renewal: a renewal reply delayed past the commit is not reported as l
   t.mock.timers.enable({ apis: ['setInterval'] })
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
-  const cmds = registerLockCommands(redis)
-  const gate = gateCommand(cmds.swrExtendLock.bind(redis), 'before execution')
+  const gate = gateCommand(redis.swrExtendLock.bind(redis), 'before execution')
   let reply: Promise<unknown> | undefined
-  cmds.swrExtendLock = (...args) => (reply = gate.command(...args))
+  redis.swrExtendLock = (...args) => (reply = gate.command(...args))
   const events: SwrEvent[] = []
   const entered = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()

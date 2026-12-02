@@ -1,5 +1,5 @@
-import type { Redis } from 'ioredis'
 import type { SwrTimeoutError } from './errors.ts'
+import type { SwrIoredisClient, SwrNodeRedisClient } from './redis.ts'
 import type { SwrNoCache, SwrWriteBatch } from './wrappers.ts'
 
 /**
@@ -122,8 +122,8 @@ export interface SwrSharedOptions {
 }
 
 export interface SwrClientOptions extends SwrSharedOptions {
-  /** ioredis connection (standalone or Sentinel; Redis Cluster is not supported). */
-  redis: Redis
+  /** ioredis client, or node-redis client with `connect()` called. Redis Cluster is not supported. */
+  redis: SwrIoredisClient | SwrNodeRedisClient
   /** Namespace prefix isolating every Redis key written by this client. Default: `'default'`. */
   prefix?: string
   /** Whether work may outlive a response when no `waitUntil` hook is present. Default: `'server'`. */

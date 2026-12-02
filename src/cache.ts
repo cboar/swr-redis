@@ -673,12 +673,13 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       const [primary, ...secondary] = entries
       const keys: SwrNonEmptyKeys = [primary.key, ...secondary.map((entry) => entry.key)]
       this.emit?.(errorEvent('redis_error_fallback', req.key, { keys, err }))
-      await this.safeRelease(req, lock)
+      // Release in the background so the caller doesn't wait out a second Redis timeout.
+      this.client.track(this.safeRelease(req, lock), req.waitUntil)
       return fetched(value)
     }
 
-    // Evict even when the lock was lost: if a reply was lost, ioredis resends the command after
-    // reconnecting, so the first run may have written every key before this run found no lock.
+    // Evict even when the lock was lost: if a reply was lost, a resend after reconnecting can find
+    // no lock because the first run already wrote every key.
     memory.settle(pending, committed ? 'populate' : 'evict')
     this.emit?.(
       committed

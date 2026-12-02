@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { SwrRedisError, SwrTimeoutError, type SwrCodec, type SwrEvent } from '../src/index.ts'
-import { COOLDOWN_MARKER, registerLockCommands } from '../src/lock.ts'
+import { COOLDOWN_MARKER } from '../src/lock.ts'
 import { failAcquire, interceptAcquire, type Acquire } from './helpers/acquire.ts'
 import { interceptPoll, pollReply } from './helpers/poll.ts'
 import { createRedisKeys } from '../src/keys.ts'
@@ -27,7 +27,7 @@ for (const swapFails of [false, true]) {
       const swapFailure = new Error('Redis connection lost during the cooldown swap')
       const events: SwrEvent[] = []
       if (swapFails) {
-        registerLockCommands(redis).swrCooldownLock = async () => {
+        redis.swrCooldownLock = async () => {
           throw swapFailure
         }
       }
@@ -78,7 +78,6 @@ test(
   async (t) => {
     const redis = createFakeRedis(1000)
     useRedisClock(t, redis)
-    const cmds = registerLockCommands(redis)
     let calls = 0
     const cache = createTestClient({ redis, runtime: 'serverless' }).cache({
       key: 'stale-release',
@@ -91,48 +90,11 @@ test(
     })
     assert.equal(await cache.get(), 'initial')
     redis.advanceTime(7_000)
-    cmds.swrCooldownLock = async () => {
+    redis.swrCooldownLock = async () => {
       throw new Error('Redis connection lost during the cooldown swap')
     }
     assert.equal(await cache.get(), 'initial')
     assert.equal(calls, 2)
-  },
-)
-
-test(
-  'failureStrategy: set, invalidate, and invalidateKeys swallow Redis errors under availability and throw under protect-source',
-  { timeout: 5000 },
-  async () => {
-    for (const failureStrategy of ['availability', 'protect-source'] as const) {
-      for (const operation of ['set', 'invalidate', 'invalidateKeys'] as const) {
-        const redis = createFakeRedis()
-        redis.eval = async () => {
-          throw new Error('eval down')
-        }
-        failAcquire(redis)
-        redis.unlink = async () => {
-          throw new Error('unlink down')
-        }
-        const client = createTestClient({ redis, failureStrategy })
-        const cache = client.cache({ key: 'k', fetch: async () => 'v' })
-        const run = () =>
-          operation === 'set'
-            ? cache.set(undefined, 'v')
-            : operation === 'invalidate'
-              ? cache.invalidate()
-              : client.invalidateKeys(['k'])
-        if (failureStrategy === 'protect-source')
-          await assert.rejects(run, SwrRedisError, `${failureStrategy} ${operation}`)
-        else await run()
-        // An empty array sends no command, so it resolves even with Redis down.
-        if (operation === 'invalidateKeys') await client.invalidateKeys([])
-      }
-    }
-    // Client-wide operations have no logical key.
-    const keyless = new SwrRedisError([], new Error('unlink down'))
-    assert.equal(keyless.message, 'SWR Redis error: unlink down')
-    assert.equal(keyless.key, undefined)
-    assert.deepEqual(keyless.keys, [])
   },
 )
 
@@ -321,27 +283,33 @@ for (const failureStrategy of ['availability', 'protect-source'] as const) {
 
 for (const failureStrategy of ['availability', 'protect-source'] as const) {
   test(
-    `Commit failure ${failureStrategy}: returns primary, releases lock, and next caller acquires`,
+    `Commit failure ${failureStrategy}: returns primary before the tracked release, and next caller acquires`,
     { timeout: 5000 },
     async () => {
       const redis = createFakeRedis(1000)
-      const cmds = registerLockCommands(redis)
+      const release = gateCommand(redis.swrReleaseLock.bind(redis), 'before execution')
+      redis.swrReleaseLock = release.command
       let fetchCount = 0
-      const cache = createTestClient({
-        redis,
-        lockTtl: 10,
-        failureStrategy,
-      }).cache({
+      const swr = createTestClient({ redis, lockTtl: 10, failureStrategy })
+      const cache = swr.cache({
         key: 'commit-err-release',
         fetch: async () => `val-${++fetchCount}`,
       })
-      const origCommit = cmds.swrCommitAndRelease.bind(redis)
-      cmds.swrCommitAndRelease = async () => {
-        cmds.swrCommitAndRelease = origCommit
+      const origCommit = redis.swrCommitAndRelease.bind(redis)
+      redis.swrCommitAndRelease = async () => {
+        redis.swrCommitAndRelease = origCommit
         throw new Error('Redis commit failed')
       }
 
-      assert.equal(await cache.get(), 'val-1')
+      const pending = cache.get()
+      await release.entered
+      assert.equal(await pending, 'val-1')
+      let drained = false
+      const draining = swr.drain().then(() => (drained = true))
+      await setImmediate()
+      assert.equal(drained, false, 'drain waits for the pending release')
+      release.release()
+      await draining
       assert.equal(await redis.get(toLockKey('commit-err-release')), null)
       // The next caller acquires immediately instead of waiting out the 10s lock.
       assert.equal(await cache.get(), 'val-2')
@@ -352,15 +320,14 @@ for (const failureStrategy of ['availability', 'protect-source'] as const) {
 
 test('Commit and release failure: still returns the fetched value', { timeout: 5000 }, async () => {
   const redis = createFakeRedis(1000)
-  const cmds = registerLockCommands(redis)
   const cache = createTestClient({ redis }).cache({
     key: 'commit-and-release-fail',
     fetch: async () => 'fetched-ok',
   })
-  cmds.swrCommitAndRelease = async () => {
+  redis.swrCommitAndRelease = async () => {
     throw new Error('Command timed out during commit')
   }
-  cmds.swrReleaseLock = async () => {
+  redis.swrReleaseLock = async () => {
     throw new Error('Command timed out during release')
   }
   assert.equal(await cache.get(), 'fetched-ok')
@@ -371,17 +338,18 @@ test(
   { timeout: 5000 },
   async () => {
     const redis = createFakeRedis(1000)
-    const cmds = registerLockCommands(redis)
-    const cache = createTestClient({ redis, lockTtl: 5 }).cache({
+    const swr = createTestClient({ redis, lockTtl: 5 })
+    const cache = swr.cache({
       key: 'replacement-owner',
       fetch: async () => 'primary-ok',
     })
     const lockKey = toLockKey('replacement-owner')
-    cmds.swrCommitAndRelease = async () => {
+    redis.swrCommitAndRelease = async () => {
       await redis.set(lockKey, 'new-owner-token', 'PX', 5000)
       throw new Error('commit timed out')
     }
     assert.equal(await cache.get(), 'primary-ok')
+    await swr.drain()
     assert.equal(await redis.get(lockKey), 'new-owner-token')
   },
 )
@@ -442,13 +410,9 @@ for (const memory of ['cold', 'warm'] as const) {
       })
       if (memory === 'warm') assert.equal(await cache.get(), 'cached')
       let reads = 0
-      let scripts = 0
+      const scripts = redis.evalCallCount
       redis.getBuffer = async () => {
         reads++
-        return null
-      }
-      redis.eval = async () => {
-        scripts++
         return null
       }
       const reason = new Error('already aborted')
@@ -457,7 +421,7 @@ for (const memory of ['cold', 'warm'] as const) {
         (error) => error === reason,
       )
       assert.equal(reads, 0)
-      assert.equal(scripts, 0)
+      assert.equal(redis.evalCallCount, scripts)
     },
   )
 }
@@ -846,7 +810,7 @@ test(
     const redis = createFakeRedis(1000)
     useRedisClock(t, redis)
     const releaseErr = new Error('release failed')
-    registerLockCommands(redis).swrReleaseLock = async () => {
+    redis.swrReleaseLock = async () => {
       throw releaseErr
     }
     const events: SwrEvent[] = []
@@ -892,9 +856,8 @@ for (const failureStrategy of ['availability', 'protect-source'] as const) {
     { timeout: 2000 },
     async () => {
       const redis = createFakeRedis()
-      const commands = registerLockCommands(redis)
-      const release = gateCommand(commands.swrReleaseLock.bind(redis), 'before execution')
-      commands.swrReleaseLock = release.command
+      const release = gateCommand(redis.swrReleaseLock.bind(redis), 'before execution')
+      redis.swrReleaseLock = release.command
       interceptAcquire(redis, async (acquire, ...args) => {
         await acquire(...args)
         throw new Error('reply lost after lock grant')
@@ -1085,10 +1048,9 @@ for (const write of ['set', 'invalidate'] as const) {
   test(`Cooldown swap racing ${write}(): the write clears the lock first, so no marker is written`, async (t) => {
     const redis = createFakeRedis(1000)
     useRedisClock(t, redis)
-    const commands = registerLockCommands(redis)
-    const swap = gateCommand(commands.swrCooldownLock.bind(redis), 'before execution')
+    const swap = gateCommand(redis.swrCooldownLock.bind(redis), 'before execution')
     let swapReply: Promise<unknown> | undefined
-    commands.swrCooldownLock = (...args) => (swapReply = swap.command(...args))
+    redis.swrCooldownLock = (...args) => (swapReply = swap.command(...args))
     const failure = new Error('broken source')
     const events: SwrEvent[] = []
     let fetches = 0

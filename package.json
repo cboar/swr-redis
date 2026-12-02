@@ -64,6 +64,7 @@
   "keywords": [
     "redis",
     "ioredis",
+    "node-redis",
     "cache",
     "caching",
     "stale-while-revalidate",
@@ -91,11 +92,18 @@
     "check": "npm run format:check && npm run typecheck && npm test && npm run test:package"
   },
   "peerDependencies": {
-    "ioredis": "^5.11.1 || ^6.0.0",
-    "msgpackr": "^2.1.4"
+    "ioredis": "^5.3.1 || ^6.0.0",
+    "msgpackr": "^2.1.4",
+    "redis": "^6.0.0"
   },
   "peerDependenciesMeta": {
+    "ioredis": {
+      "optional": true
+    },
     "msgpackr": {
+      "optional": true
+    },
+    "redis": {
       "optional": true
     }
   },
@@ -105,9 +113,11 @@
     "bson": "^7.3.2",
     "bson-v6": "npm:bson@6.10.4",
     "ioredis": "^6.0.0",
-    "ioredis-v5": "npm:ioredis@5.11.1",
+    "ioredis-v5.3": "npm:ioredis@5.3.1",
     "msgpackr": "^2.1.4",
     "prettier": "^3.10.1",
+    "redis": "^6.4.0",
+    "redis-v6.0": "npm:redis@6.0.0",
     "typescript": "^6.0.3"
   },
   "publishConfig": {

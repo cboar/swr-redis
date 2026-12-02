@@ -44,8 +44,8 @@ full refresh (up to `fetchTimeout`) even when holding stale data. Provide a
   `fetchTimeout`). Aborting rejects with `signal.reason` (never serves stale)
   and detaches the caller without aborting the shared fetch, so the cache still
   fills. Cancellation is checked between Redis commands; set
-  [`commandTimeout`](/swr-redis/configuration/#set-ioredis-command-timeouts) on
-  `ioredis` to bound stalled Redis calls.
+  [client timeouts](/swr-redis/configuration/#set-redis-command-timeouts) to
+  bound stalled Redis calls.
 - **Failure cooldown (`failureCooldown`).** When a shared fetch fails or times
   out, the key rests for `failureCooldown` (default `1s`) so a failing source
   sees roughly one attempt per cooldown per key across all processes. Waiting
@@ -62,7 +62,7 @@ or call `drain()` before closing Redis on shutdown.
 // AWS Lambda (no keep-alive hook): refreshing caller waits inline, bounded by fetchTimeout
 const lambdaSwr = createSwrClient({
   redis,
-  codec: msgpackrCodec(),
+  codec,
   runtime: 'serverless',
   fetchTimeout: 7,
 })
@@ -70,20 +70,20 @@ const lambdaSwr = createSwrClient({
 // Vercel / Next.js: global hook keeps refreshes alive after the response
 const vercelSwr = createSwrClient({
   redis,
-  codec: msgpackrCodec(),
+  codec,
   runtime: 'serverless',
   waitUntil,
 })
 
 // Cloudflare Workers: per-request hook (routes that omit it refresh inline)
-const workerSwr = createSwrClient({ redis, codec: msgpackrCodec(), runtime: 'serverless' })
+const workerSwr = createSwrClient({ redis, codec, runtime: 'serverless' })
 const user = await userCache.get('u_123', {
   waitUntil: (promise) => ctx.waitUntil(promise),
 })
 
 // Long-running servers: stop accepting requests, drain refreshes, then close Redis
 await swr.drain()
-await redis.quit()
+await redis.close() // ioredis: redis.quit()
 ```
 
 Without a `waitUntil` hook in serverless, work left behind after a caller's

@@ -36,12 +36,28 @@ import { msgpackrCodec } from '../../src/codecs/msgpackr.ts'
 import { v8Codec } from '../../src/codecs/v8.ts'
 import { BSON } from 'bson'
 import type { Redis } from 'ioredis'
+import { createClient, createCluster, createSentinel, RESP_TYPES } from 'redis'
 
 declare const redis: Redis
 declare function expectType<T>(value: T): void
 const codec = v8Codec()
 
 const swr = createSwrClient({ redis, codec, prefix: 'app' })
+
+// node-redis standalone and Sentinel clients are accepted as-is, in either protocol and with any type mapping.
+createSwrClient({ redis: createClient(), codec })
+createSwrClient({ redis: createClient({ RESP: 3 }), codec })
+createSwrClient({ redis: createClient().withTypeMapping({ [RESP_TYPES.MAP]: Map }), codec })
+createSwrClient({
+  redis: createClient({ RESP: 3 }).withTypeMapping({ [RESP_TYPES.BLOB_STRING]: Buffer }),
+  codec,
+})
+const sentinel = createSentinel({ name: 'primary', sentinelRootNodes: [] })
+createSwrClient({ redis: sentinel, codec })
+// @ts-expect-error Sentinel client leases are not supported; pass the Sentinel itself.
+createSwrClient({ redis: await sentinel.acquire(), codec })
+// @ts-expect-error node-redis cluster clients are not supported.
+createSwrClient({ redis: createCluster({ rootNodes: [] }), codec })
 
 // Static string key -> void context with 0-arg get/invalidate/key.
 const settingsCache = swr.cache({

@@ -1,4 +1,4 @@
-import type { Redis } from 'ioredis'
+import { createHash } from 'node:crypto'
 import {
   ACQUIRE_LOCK_SCRIPT,
   COMMIT_AND_RELEASE_SCRIPT,
@@ -8,7 +8,9 @@ import {
   RELEASE_LOCK_SCRIPT,
   SET_AND_CLEAR_LOCK_SCRIPT,
   WAIT_SNAPSHOT_SCRIPT,
+  type AcquireOutcome,
 } from '../src/lock.ts'
+import type { SwrIoredisClient, SwrNodeRedisClient, SwrRedis } from '../src/redis.ts'
 
 // Captured before any test mocks Date.now with this fake's own clock (see useRedisClock).
 const realNow = Date.now
@@ -22,12 +24,14 @@ function holds(entry: KeyEntry | null, token: unknown) {
   return entry !== null && entry.value.equals(toBuffer(token))
 }
 
+type LuaFlag = '0' | '1'
+
 interface KeyEntry {
   value: Buffer
   expiresAt: number | null
 }
 
-export class FakeRedis {
+export class FakeRedis implements SwrRedis {
   private readonly store = new Map<string, KeyEntry>()
   private currentTime: number | null = null
   // Count public commands only; script-internal operations are not commands.
@@ -49,10 +53,6 @@ export class FakeRedis {
   public advanceTime(ms: number): void {
     if (this.currentTime === null) this.currentTime = realNow()
     this.currentTime += ms
-  }
-
-  public clear(): void {
-    this.store.clear()
   }
 
   private cleanExpired(key: string): KeyEntry | null {
@@ -79,8 +79,7 @@ export class FakeRedis {
     return entry.value
   }
 
-  private storeValue(key: string, value: string | Buffer, ...args: any[]): 'OK' | null {
-    const buf = Buffer.isBuffer(value) ? value : Buffer.from(String(value))
+  private storeValue(key: string, value: string | Buffer | number, ...args: any[]): 'OK' | null {
     let expiresAt: number | null = null
     let nx = false
 
@@ -101,7 +100,7 @@ export class FakeRedis {
       return null
     }
 
-    this.store.set(key, { value: buf, expiresAt })
+    this.store.set(key, { value: toBuffer(value), expiresAt })
     return 'OK'
   }
 
@@ -138,107 +137,138 @@ export class FakeRedis {
     return this.expireKey(key, ms)
   }
 
-  defineCommand(
-    name: string,
-    definition: { lua: string; numberOfKeys?: number; readOnly?: boolean },
-  ): void {
-    // Like ioredis, also define a `Buffer` variant. Both share one handler, so a script's replies
-    // are buffers only where the handler returns them.
-    let command: (...args: any[]) => Promise<any>
-    if (definition.numberOfKeys !== undefined) {
-      const numberOfKeys = definition.numberOfKeys
-      command = (...args) => this.eval(definition.lua, numberOfKeys, ...args)
-    } else {
-      command = (numberOfKeys: number, ...args) => this.eval(definition.lua, numberOfKeys, ...args)
-    }
-    ;(this as any)[name] = command
-    ;(this as any)[`${name}Buffer`] = command
+  async swrAcquireLock(lockKey: string, token: Buffer, lockTtlMs: number): Promise<AcquireOutcome> {
+    this.evalCallCount++
+    const owner = this.cleanExpired(lockKey)
+    if (holds(owner, COOLDOWN_MARKER)) return 'cooldown'
+    if (owner && !holds(owner, token)) return 'busy'
+    this.storeValue(lockKey, token, 'PX', lockTtlMs)
+    return 'acquired'
   }
 
-  async eval(script: string, numkeys: number, ...rawArgs: any[]): Promise<any> {
+  async swrCooldownLock(lockKey: string, token: Buffer, cooldownMs: number): Promise<LuaFlag> {
     this.evalCallCount++
-    const flatArgs = rawArgs.flat()
-    const keys = flatArgs.slice(0, numkeys).map(String)
-    const argv = flatArgs.slice(numkeys)
+    if (!holds(this.cleanExpired(lockKey), token)) return '0'
+    this.storeValue(lockKey, COOLDOWN_MARKER, 'PX', cooldownMs)
+    return '1'
+  }
 
-    switch (script) {
-      case ACQUIRE_LOCK_SCRIPT: {
-        const lockKey = keys[0]!
-        const token = toBuffer(argv[0])
-        const owner = this.cleanExpired(lockKey)
-        if (holds(owner, COOLDOWN_MARKER)) return 'cooldown'
-        if (owner && !holds(owner, token)) return 'busy'
-        this.storeValue(lockKey, token, 'PX', argv[1])
-        return 'acquired'
+  async swrExtendLock(lockKey: string, token: Buffer, lockTtlMs: number): Promise<LuaFlag> {
+    this.evalCallCount++
+    const current = this.cleanExpired(lockKey)
+    if (!current || !holds(current, token)) return '0'
+    const currentPttl = current.expiresAt === null ? -1 : current.expiresAt - this.getTime()
+    if (currentPttl >= lockTtlMs) return '1'
+    return this.expireKey(lockKey, lockTtlMs) ? '1' : '0'
+  }
+
+  async swrCommitAndRelease(
+    numberOfKeys: number,
+    args: readonly (string | Buffer | number)[],
+  ): Promise<LuaFlag> {
+    this.evalCallCount++
+    const keys = args.slice(0, numberOfKeys).map(String)
+    const argv = args.slice(numberOfKeys)
+    const lockKey = keys[0]!
+    if (!holds(this.cleanExpired(lockKey), argv[0])) return '0'
+
+    for (let i = 1; i < keys.length; i++) {
+      const dataKey = keys[i]!
+      const value = argv[i * 2 - 1]
+      const ttlMs = argv[i * 2]
+      if (value === undefined || ttlMs === undefined) {
+        throw new Error("ERR wrong number of arguments for 'set' command")
       }
-
-      case COOLDOWN_LOCK_SCRIPT: {
-        const lockKey = keys[0]!
-        if (!holds(this.cleanExpired(lockKey), argv[0])) return '0'
-        this.storeValue(lockKey, COOLDOWN_MARKER, 'PX', argv[1])
-        return '1'
-      }
-
-      case EXTEND_LOCK_SCRIPT: {
-        const lockKey = keys[0]!
-        const lockTtlMs = Number(argv[1])
-
-        const current = this.cleanExpired(lockKey)
-        if (!current || !holds(current, argv[0])) return '0'
-        const currentPttl = current.expiresAt === null ? -1 : current.expiresAt - this.getTime()
-        if (currentPttl >= lockTtlMs) return '1'
-        return String(this.expireKey(lockKey, lockTtlMs))
-      }
-
-      case COMMIT_AND_RELEASE_SCRIPT: {
-        const lockKey = keys[0]!
-        if (!holds(this.cleanExpired(lockKey), argv[0])) return '0'
-
-        for (let i = 1; i < keys.length; i++) {
-          const dataKey = keys[i]!
-          const value = argv[i * 2 - 1]
-          const ttlMs = argv[i * 2]
-          if (value === undefined || ttlMs === undefined) {
-            throw new Error("ERR wrong number of arguments for 'set' command")
-          }
-          this.storeValue(dataKey, value, 'PX', Number(ttlMs))
-        }
-        this.removeKeys(lockKey)
-        return '1'
-      }
-
-      case SET_AND_CLEAR_LOCK_SCRIPT: {
-        const dataKey = keys[0]!
-        const lockKey = keys[1]!
-        const buf = argv[0]
-        this.storeValue(dataKey, buf, 'PX', Number(argv[1]))
-        this.removeKeys(lockKey)
-        return '1'
-      }
-
-      case RELEASE_LOCK_SCRIPT: {
-        const lockKey = keys[0]!
-        if (!holds(this.cleanExpired(lockKey), argv[0])) return '0'
-        this.removeKeys(lockKey)
-        return '1'
-      }
-
-      case WAIT_SNAPSHOT_SCRIPT: {
-        // GETRANGE replies with an empty string for a missing key and clamps the end.
-        const data = this.cleanExpired(keys[0]!)
-        const lock = this.cleanExpired(keys[1]!)
-        const header = data
-          ? Buffer.from(data.value.subarray(0, Number(argv[0]) + 1))
-          : Buffer.alloc(0)
-        return [header, lock ? lock.value : null]
-      }
-
-      default:
-        throw new Error('Unknown Lua script in FakeRedis')
+      this.storeValue(dataKey, value, 'PX', Number(ttlMs))
     }
+    this.removeKeys(lockKey)
+    return '1'
+  }
+
+  async swrSetAndClearLock(
+    dataKey: string,
+    lockKey: string,
+    buffer: Buffer,
+    ttlMs: number,
+  ): Promise<LuaFlag> {
+    this.evalCallCount++
+    this.storeValue(dataKey, buffer, 'PX', ttlMs)
+    this.removeKeys(lockKey)
+    return '1'
+  }
+
+  async swrReleaseLock(lockKey: string, token: Buffer): Promise<LuaFlag> {
+    this.evalCallCount++
+    if (!holds(this.cleanExpired(lockKey), token)) return '0'
+    this.removeKeys(lockKey)
+    return '1'
+  }
+
+  async swrWaitSnapshotBuffer(
+    dataKey: string,
+    lockKey: string,
+    lastHeaderByte: number,
+  ): Promise<[Buffer, Buffer | null]> {
+    this.evalCallCount++
+    // GETRANGE replies with an empty string for a missing key and clamps the end.
+    const data = this.cleanExpired(dataKey)
+    const lock = this.cleanExpired(lockKey)
+    const header = data ? Buffer.from(data.value.subarray(0, lastHeaderByte + 1)) : Buffer.alloc(0)
+    return [header, lock ? lock.value : null]
   }
 }
 
-export function createFakeRedis(initialTime?: number): FakeRedis & Redis {
-  return new FakeRedis(initialTime) as unknown as FakeRedis & Redis
+export function createFakeRedis(initialTime?: number): FakeRedis {
+  return new FakeRedis(initialTime)
+}
+
+// For the packed-package consumers, which reach only the public API. The script methods already
+// exist, so defineCommand has nothing to add.
+export function createFakeIoredis(initialTime?: number) {
+  return Object.assign(new FakeRedis(initialTime), {
+    isCluster: false,
+    callBuffer(): never {
+      throw new Error('callBuffer is not supported by FakeRedis')
+    },
+    defineCommand() {},
+  }) satisfies SwrIoredisClient
+}
+
+// For the packed-package consumers that pass a node-redis client. Scripts are found by SHA1 and
+// reply NOSCRIPT until first sent with EVAL, as after a SCRIPT FLUSH.
+export function createFakeNodeRedis(initialTime?: number) {
+  const fake = new FakeRedis(initialTime)
+  const scripts: Record<string, (args: any[], numberOfKeys: number) => Promise<unknown>> = {
+    [ACQUIRE_LOCK_SCRIPT]: ([key, token, ms]) => fake.swrAcquireLock(key, token, Number(ms)),
+    [COOLDOWN_LOCK_SCRIPT]: ([key, token, ms]) => fake.swrCooldownLock(key, token, Number(ms)),
+    [EXTEND_LOCK_SCRIPT]: ([key, token, ms]) => fake.swrExtendLock(key, token, Number(ms)),
+    [COMMIT_AND_RELEASE_SCRIPT]: (args, numberOfKeys) =>
+      fake.swrCommitAndRelease(numberOfKeys, args),
+    [RELEASE_LOCK_SCRIPT]: ([key, token]) => fake.swrReleaseLock(key, token),
+    [SET_AND_CLEAR_LOCK_SCRIPT]: ([data, lock, value, ms]) =>
+      fake.swrSetAndClearLock(data, lock, value, Number(ms)),
+    [WAIT_SNAPSHOT_SCRIPT]: ([data, lock, last]) =>
+      fake.swrWaitSnapshotBuffer(data, lock, Number(last)),
+  }
+  const loaded = new Map<string, string>()
+  const client = {
+    async sendCommand(args: readonly (string | Buffer)[], options?: { typeMapping?: object }) {
+      const [command, target, numberOfKeys, ...rest] = args
+      if (command === 'GET') return fake.getBuffer(String(target))
+      if (command === 'UNLINK') return fake.unlink(args.slice(1).map(String))
+      let lua: string | undefined
+      if (command === 'EVAL') {
+        lua = String(target)
+        loaded.set(createHash('sha1').update(lua).digest('hex'), lua)
+      } else if (command === 'EVALSHA') {
+        lua = loaded.get(String(target))
+        if (lua === undefined) throw new Error('NOSCRIPT No matching script. Please use EVAL.')
+      }
+      const run = lua === undefined ? undefined : scripts[lua]
+      if (!run) throw new Error(`FakeNodeRedis does not support ${String(command)}`)
+      const reply = await run(rest, Number(numberOfKeys))
+      return typeof reply === 'string' && options?.typeMapping ? Buffer.from(reply) : reply
+    },
+  }
+  return client satisfies SwrNodeRedisClient
 }

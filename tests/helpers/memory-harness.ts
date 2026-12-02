@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { SwrCacheImpl } from '../../src/cache.ts'
 import { createEventEmitter } from '../../src/events.ts'
 import { createRedisKeys } from '../../src/keys.ts'
-import { registerLockCommands } from '../../src/lock.ts'
 import { LruMemory } from '../../src/memory.ts'
 import { DEFAULTS, resolveClientOptions, resolveMemory } from '../../src/options.ts'
 import { createClientInternals } from '../../src/client.ts'
@@ -36,10 +35,9 @@ export function memoryHarness<T, Context = void>(
 ) {
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
-  const commands = registerLockCommands(redis)
   const { onEvent, ...sharedOptions } = clientOptions
   const internals = createClientInternals({
-    redis: commands,
+    redis,
     keys: createRedisKeys(DEFAULTS.prefix),
     memory,
     options: resolveClientOptions({
@@ -56,5 +54,5 @@ export function memoryHarness<T, Context = void>(
     assert.equal(memory.versionCount, 0, 'leaked memory key versions')
   })
 
-  return { redis, memory, commands, cache, internals }
+  return { redis, memory, cache, internals }
 }

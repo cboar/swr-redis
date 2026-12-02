@@ -7,7 +7,9 @@ import { jsonCodec } from 'swr-redis/codecs/json'
 import { msgpackrCodec } from 'swr-redis/codecs/msgpackr'
 import { v8Codec } from 'swr-redis/codecs/v8'
 import * as pagination from 'swr-redis/pagination'
-const { createFakeRedis } = await import(process.argv[2])
+const { createFakeIoredis } = await import(process.argv[2])
+
+assert.throws(() => import.meta.resolve('redis'), { code: 'ERR_MODULE_NOT_FOUND' })
 
 assert.deepEqual(
   Object.keys(api).sort(),
@@ -34,7 +36,7 @@ try {
 let calls = 0
 const events = []
 const swr = api.createSwrClient({
-  redis: createFakeRedis(),
+  redis: createFakeIoredis(),
   codec: v8Codec(),
   memory: true,
   onEvent: (e) => events.push(e),

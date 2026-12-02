@@ -75,8 +75,8 @@ direct fetch; `failureStrategy` applies to Redis failures only.
 There is no caller deadline option; callers pass `AbortSignal.timeout`. The
 signal is checked between Redis commands rather than raced against them, so no
 reply arrives after the caller has left and no late lock grant needs cleanup.
-An abort may wait for the current reply; ioredis `commandTimeout` bounds a
-stalled Redis.
+An abort may wait for the current reply. The client's command or socket timeout
+bounds a stalled Redis.
 
 ## The writer sets freshness and expiry
 
@@ -122,3 +122,9 @@ key prefix (currently `SWR2`).
 `valueMode` is client-only because all caches on a client share one memory LRU.
 Making it per-cache would let an `'original'` write expose un-decoded values to
 a cache expecting `'decoded'`.
+
+## Redis clients
+
+The ioredis adapter keeps named methods and `defineCommand` instead of sharing a
+raw `callBuffer`/`sendCommand` path with node-redis: ioredis `callBuffer` breaks
+under `enableAutoPipelining` (sending the key as the command name).

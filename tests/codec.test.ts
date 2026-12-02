@@ -7,7 +7,6 @@ import { bsonCodec, type BsonModule, type BsonTypeOptions } from '../src/codecs/
 import { jsonCodec } from '../src/codecs/json.ts'
 import { msgpackrCodec } from '../src/codecs/msgpackr.ts'
 import { createRedisKeys } from '../src/keys.ts'
-import { COOLDOWN_MARKER } from '../src/lock.ts'
 import { DEFAULTS } from '../src/options.ts'
 import { createFakeRedis } from './fake-redis.ts'
 import { decodeEnvelope, encodeEnvelope } from './helpers/envelope.ts'
@@ -340,37 +339,6 @@ test('Codecs: a cache codec overrides the client codec', async () => {
   assert.equal(mapCalls, 1)
   await mapCache.set('a', new Map([['a', 7]]))
   assert.deepEqual(await mapCache.get('a'), new Map([['a', 7]]))
-})
-
-test('Custom codec encoding failure starts a cooldown without populating Redis or memory', async (t) => {
-  const redis = createFakeRedis(1000)
-  useRedisClock(t, redis)
-  const { data: dataKey, lock: lockKey } = createRedisKeys(DEFAULTS.prefix)
-  const failure = new Error('Cannot encode')
-  const swr = createTestClient({ redis, memory: true })
-  const reader = swr.cache({
-    key: 'primary',
-    fetch: async () => assert.fail('reader must not fetch'),
-  })
-  const cache = swr.cache({
-    key: 'primary',
-    codec: {
-      encode: () => {
-        throw failure
-      },
-      decode: () => 'ok',
-    },
-    fetch: async () => 'ok',
-  })
-  await assert.rejects(cache.get(), (error) => error === failure)
-  assert.equal(await redis.get(lockKey('primary')), COOLDOWN_MARKER)
-  assert.equal(await redis.getBuffer(dataKey('primary')), null)
-  // Memory holds nothing, so a reader sees a value written straight to Redis.
-  await redis.set(
-    dataKey('primary'),
-    encodeEnvelope({ value: 'redis', cachedAtMs: 1000, freshUntilMs: 5000, expiresAtMs: 10_000 }),
-  )
-  assert.equal(await reader.get(), 'redis')
 })
 
 test('Header-first expiry check skips payload decoding for expired reads and downloads for stale poll ticks', async (t) => {

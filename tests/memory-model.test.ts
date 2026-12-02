@@ -10,7 +10,7 @@ import { createClientInternals, type ClientInternals } from '../src/client.ts'
 import type { Envelope } from '../src/envelope.ts'
 import { createEventEmitter } from '../src/events.ts'
 import { createRedisKeys } from '../src/keys.ts'
-import { registerLockCommands } from '../src/lock.ts'
+import type { SwrRedis } from '../src/redis.ts'
 import type { LruMemory, PendingWrites, ReadGuard } from '../src/memory.ts'
 import { DEFAULTS, resolveClientOptions } from '../src/options.ts'
 import { SwrWriteBatch } from '../src/wrappers.ts'
@@ -51,6 +51,8 @@ interface Command {
   args: unknown[]
   run: () => Promise<unknown>
   ctx?: OpContext
+  // Writes this command made in Redis; they count for its op once the reply is delivered.
+  writes: Partial<Record<Key, number>>
   fault: Fault
   executions: number
   executed: boolean
@@ -90,6 +92,17 @@ function splitmix32(seed: number): () => number {
   }
 }
 
+const COMMANDS = Object.keys({
+  getBuffer: true,
+  unlink: true,
+  swrAcquireLock: true,
+  swrCooldownLock: true,
+  swrExtendLock: true,
+  swrCommitAndRelease: true,
+  swrReleaseLock: true,
+  swrSetAndClearLock: true,
+  swrWaitSnapshotBuffer: true,
+} satisfies Record<keyof SwrRedis, true>) as (keyof SwrRedis)[]
 const LOSSY = [
   'getBuffer',
   'swrWaitSnapshotBuffer',
@@ -127,29 +140,30 @@ async function runOnce(
   // Per key: the sequence number of each value's latest Redis write, used to detect memory serving
   // a value older than a settled write.
   const seqOfValue: Record<Key, Map<unknown, number>> = { k1: new Map(), k2: new Map() }
-  const recordWrite = (key: Key, value: unknown, ctx: OpContext | undefined) => {
+  const recordWrite = (key: Key, value: unknown, cmd: Command | undefined) => {
     seq[key]++
     if (value !== null) seqOfValue[key].set(value, seq[key])
-    if (ctx) ctx.writes[key] = seq[key]
-    log.push(`  write ${key}=${String(value)} @${seq[key]}${ctx ? ` by ${ctx.proc.name}` : ''}`)
+    if (cmd) cmd.writes[key] = seq[key]
+    const by = cmd?.ctx ? ` by ${cmd.ctx.proc.name}` : ''
+    log.push(`  write ${key}=${String(value)} @${seq[key]}${by}`)
   }
 
-  // Count a write when Redis runs the command, not when the reply arrives, even if nothing changes
-  // (e.g. unlinking a missing key while memory still holds it).
+  // Sequence a write when Redis runs the command, even if nothing changes (e.g. unlinking a missing
+  // key while memory still holds it); its op is credited only once the reply arrives.
   const recordExecution = (cmd: Command, result: unknown) => {
     if (cmd.name === 'swrSetAndClearLock') {
       const [dataKey, , buffer] = cmd.args as [string, string, Buffer]
-      recordWrite(logicalKey.get(dataKey)!, decodeEnvelope(buffer).value, cmd.ctx)
+      recordWrite(logicalKey.get(dataKey)!, decodeEnvelope(buffer).value, cmd)
     } else if (cmd.name === 'unlink') {
       for (const k of cmd.args.flat() as string[]) {
         const key = logicalKey.get(k)
-        if (key) recordWrite(key, null, cmd.ctx)
+        if (key) recordWrite(key, null, cmd)
       }
     } else if (cmd.name === 'swrCommitAndRelease' && result === '1') {
       const [numberOfKeys, args] = cmd.args as [number, unknown[]]
       for (let i = 1; i < numberOfKeys; i++) {
         const buffer = args[numberOfKeys + 2 * i - 1] as Buffer
-        recordWrite(logicalKey.get(args[i] as string)!, decodeEnvelope(buffer).value, cmd.ctx)
+        recordWrite(logicalKey.get(args[i] as string)!, decodeEnvelope(buffer).value, cmd)
       }
     }
   }
@@ -185,6 +199,7 @@ async function runOnce(
           args,
           run,
           ctx: als.getStore(),
+          writes: {},
           fault: faultFor(faults, cmdName, rand()),
           executions: 0,
           executed: false,
@@ -192,18 +207,10 @@ async function runOnce(
           reject,
         })
       })
-    const conn: any = {
-      defineCommand: (cmdName: string, definition: { lua: string; numberOfKeys?: number }) => {
-        fake.defineCommand(cmdName, definition)
-        for (const variant of [cmdName, `${cmdName}Buffer`]) {
-          const run = (fake as any)[variant]
-          conn[variant] = (...args: unknown[]) => enqueue(variant, args, () => run(...args))
-        }
-      },
-    }
-    for (const cmdName of ['getBuffer', 'unlink'] as const) {
-      conn[cmdName] = (...args: unknown[]) =>
-        enqueue(cmdName, args, () => (fake[cmdName] as Function).apply(fake, args))
+    const conn = {} as Record<keyof SwrRedis, (...args: unknown[]) => Promise<unknown>>
+    for (const cmdName of COMMANDS) {
+      conn[cmdName] = (...args) =>
+        enqueue(cmdName, args, () => Reflect.apply(fake[cmdName], fake, args))
     }
 
     const memory = createLruMemory({ maxEntries: 10 })
@@ -227,7 +234,7 @@ async function runOnce(
 
     const proc = { name, memory, entries, queue, constraints: { k1: 0, k2: 0 } } as Proc
     proc.internals = createClientInternals({
-      redis: registerLockCommands(conn),
+      redis: conn as SwrRedis,
       keys: redisKeys,
       memory,
       options: resolveClientOptions({
@@ -436,6 +443,7 @@ async function runOnce(
         if (reply) {
           actions.push(() => {
             queue.splice(queue.indexOf(reply), 1)
+            if (reply.ctx) Object.assign(reply.ctx.writes, reply.writes)
             log.push(
               `reply ${reply.label} -> ${reply.reply!.ok ? JSON.stringify(reply.reply!.value)?.slice(0, 24) : 'ERR'}`,
             )

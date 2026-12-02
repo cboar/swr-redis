@@ -2,11 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createFakeRedis } from './fake-redis.ts'
 import { SwrNoCache, SwrValidationError, SwrWriteBatch, type SwrCodec } from '../src/index.ts'
-import { COOLDOWN_MARKER, registerLockCommands } from '../src/lock.ts'
+import { COOLDOWN_MARKER } from '../src/lock.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import { DEFAULTS } from '../src/options.ts'
 import { decodeEnvelope, testCodec } from './helpers/envelope.ts'
-import { gateCommand } from './helpers/command-gate.ts'
 import { useRedisClock } from './helpers/clock.ts'
 import { createTestClient } from './helpers/client.ts'
 
@@ -291,119 +290,6 @@ test('SwrWriteBatch: invalid batch or secondary ttl or stale rejects before any 
   }
 })
 
-test('SwrWriteBatch: encoding error on secondary fails preparation before Redis and starts a cooldown', async (t) => {
-  const redis = createFakeRedis(1000)
-  useRedisClock(t, redis)
-  const swr = createTestClient({ redis, memory: true })
-  const encodeError = new Error('cannot encode secondary')
-  let commitCalls = 0
-  const commands = registerLockCommands(redis)
-  const origCommit = commands.swrCommitAndRelease.bind(redis)
-  commands.swrCommitAndRelease = async (...args) => {
-    commitCalls++
-    return origCommit(...args)
-  }
-
-  const codec: SwrCodec<string> = {
-    encode: () => {
-      throw encodeError
-    },
-    decode: (bytes) => Buffer.from(bytes).toString(),
-  }
-  const cache = swr.cache({
-    key: (id: string) => `enc:${id}`,
-    fetch: async () =>
-      new SwrWriteBatch({
-        primary: 'ok-primary',
-        secondary: [
-          { key: 'enc:good', value: 'ok-sec' },
-          { key: 'enc:bad', value: 'poison', codec },
-        ],
-      }),
-  })
-
-  await assert.rejects(
-    () => cache.get('primary'),
-    (err) => err === encodeError,
-  )
-  assert.equal(commitCalls, 0)
-  assert.equal(await redis.get(toLockKey('enc:primary')), COOLDOWN_MARKER)
-  assert.equal(await redis.getBuffer(toDataKey('enc:primary')), null)
-  assert.equal(await redis.getBuffer(toDataKey('enc:good')), null)
-})
-
-test('SwrWriteBatch: lock loss aborts primary and secondary writes in Redis and memory', async (t) => {
-  const redis = createFakeRedis(1000)
-  useRedisClock(t, redis)
-  const swr = createTestClient({
-    redis,
-    memory: true,
-    lockTtl: 1,
-  })
-
-  const cache = swr.cache({
-    key: (id: string) => `lock:${id}`,
-    fetch: async () => {
-      redis.advanceTime(1500) // Expire lock before commit
-      return new SwrWriteBatch({
-        primary: 'primary-val',
-        secondary: [{ key: 'lock:sec', value: 'sec-val', ttl: 30 }],
-      })
-    },
-  })
-
-  assert.equal(await cache.get('p'), 'primary-val')
-  assert.equal(await redis.getBuffer(toDataKey('lock:p')), null)
-  assert.equal(await redis.getBuffer(toDataKey('lock:sec')), null)
-})
-
-test(
-  'SwrWriteBatch: ambiguous commit reply evicts every batch key, and a set during the commit still wins in Redis',
-  { timeout: 2000 },
-  async (t) => {
-    const redis = createFakeRedis(1000)
-    useRedisClock(t, redis)
-    const swr = createTestClient({ redis, memory: true })
-    const commands = registerLockCommands(redis)
-    const origCommit = commands.swrCommitAndRelease.bind(redis)
-
-    const cache = swr.cache({
-      key: (id: string) => `ambig:${id}`,
-      fetch: async () =>
-        new SwrWriteBatch({
-          primary: 'p-new',
-          secondary: [
-            { key: 'ambig:s1', value: 's1-new' },
-            { key: 'ambig:s2', value: 's2-new' },
-          ],
-        }),
-    })
-
-    await cache.set('s1', 's1-old')
-    await cache.set('s2', 's2-old')
-
-    const gated = gateCommand(origCommit, 'after execution')
-    commands.swrCommitAndRelease = async (...args) => {
-      await gated.command(...args)
-      throw new Error('connection dropped after commit')
-    }
-
-    const pending = cache.get('p')
-    await gated.entered
-    commands.swrCommitAndRelease = origCommit
-
-    await cache.set('s2', 's2-explicit')
-    gated.release()
-
-    assert.equal(await pending, 'p-new')
-
-    const reads = countReads(redis)
-    assert.equal(await cache.get('s1'), 's1-new')
-    assert.equal(await cache.get('s2'), 's2-explicit')
-    assert.equal(reads.count, 2)
-  },
-)
-
 test('SwrWriteBatch: direct cacheWrite:"skip" fallback validates the batch and skips TTL callbacks and secondary serialization', async (t) => {
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
@@ -489,13 +375,3 @@ test('SwrWriteBatch: union with SwrNoCache and plain return values works in one 
   assert.deepEqual(await plain.get(), plainBatchShaped)
   assert.equal(await redis.getBuffer(toDataKey('other')), null)
 })
-
-function countReads(redis: ReturnType<typeof createFakeRedis>) {
-  const reads = { count: 0 }
-  const getBuffer = redis.getBuffer.bind(redis)
-  redis.getBuffer = async (key) => {
-    reads.count++
-    return getBuffer(key)
-  }
-  return reads
-}

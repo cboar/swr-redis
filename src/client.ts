@@ -1,9 +1,9 @@
 import { SwrCacheImpl } from './cache.ts'
 import { createEventEmitter, reportRedisError, type Emit } from './events.ts'
 import { createRedisKeys, requireNonEmpty, type RedisKeys } from './keys.ts'
-import { registerLockCommands, type SwrRedis } from './lock.ts'
 import { disabledMemory, LruMemory, type MemoryStore } from './memory.ts'
 import { resolveClientOptions, type ResolvedClientOptions } from './options.ts'
+import { toSwrRedis, type SwrRedis } from './redis.ts'
 import type {
   SwrCache,
   SwrCacheOptions,
@@ -14,10 +14,18 @@ import type {
 } from './types.ts'
 
 export function createSwrClient(options: SwrClientOptions): SwrClient {
-  const { redis, onEvent, waitUntil, ...config } = options
+  const { redis, ...rest } = options
+  return createSwrClientFrom(toSwrRedis(redis), rest)
+}
+
+export function createSwrClientFrom(
+  redis: SwrRedis,
+  options: Omit<SwrClientOptions, 'redis'>,
+): SwrClient {
+  const { onEvent, waitUntil, ...config } = options
   const resolved = resolveClientOptions(config)
   const internals = createClientInternals({
-    redis: registerLockCommands(redis),
+    redis,
     keys: createRedisKeys(resolved.prefix),
     memory: resolved.memory ? new LruMemory(resolved.memory) : disabledMemory,
     options: resolved,

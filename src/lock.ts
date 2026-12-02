@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import type { Redis } from 'ioredis'
+import type { SwrRedis } from './redis.ts'
 
 // Held in the lock key after a failed fetch. Owner tokens are 8 bytes, so it can't collide.
 export const COOLDOWN_MARKER = 'CD'
@@ -75,59 +75,6 @@ export interface RedisWriteEntry {
   readonly dataKey: string
   readonly buffer: Buffer
   readonly ttlMs: number
-}
-
-type LuaFlag = '0' | '1'
-
-interface SwrRedisCommands {
-  swrAcquireLock: (lockKey: string, token: Buffer, lockTtlMs: number) => Promise<AcquireOutcome>
-  swrCooldownLock: (lockKey: string, token: Buffer, cooldownMs: number) => Promise<LuaFlag>
-  swrExtendLock: (lockKey: string, token: Buffer, lockTtlMs: number) => Promise<LuaFlag>
-  swrCommitAndRelease: (
-    numberOfKeys: number,
-    args: readonly (string | Buffer | number)[],
-  ) => Promise<LuaFlag>
-  swrReleaseLock: (lockKey: string, token: Buffer) => Promise<LuaFlag>
-  swrSetAndClearLock: (
-    dataKey: string,
-    lockKey: string,
-    buffer: Buffer,
-    ttlMs: number,
-  ) => Promise<LuaFlag>
-  swrWaitSnapshotBuffer: (
-    dataKey: string,
-    lockKey: string,
-    lastHeaderByte: number,
-  ) => Promise<[Buffer, Buffer | null]>
-}
-
-export type SwrRedis = Redis & SwrRedisCommands
-
-// defineCommand(name) also adds `${name}Buffer`, which replies with buffers.
-type ScriptName = {
-  [K in keyof SwrRedisCommands]: K extends `${infer Name}Buffer` ? Name : K
-}[keyof SwrRedisCommands]
-
-const LOCK_SCRIPTS = {
-  swrAcquireLock: { numberOfKeys: 1, lua: ACQUIRE_LOCK_SCRIPT },
-  swrCooldownLock: { numberOfKeys: 1, lua: COOLDOWN_LOCK_SCRIPT },
-  swrExtendLock: { numberOfKeys: 1, lua: EXTEND_LOCK_SCRIPT },
-  swrCommitAndRelease: { lua: COMMIT_AND_RELEASE_SCRIPT },
-  swrReleaseLock: { numberOfKeys: 1, lua: RELEASE_LOCK_SCRIPT },
-  swrSetAndClearLock: { numberOfKeys: 2, lua: SET_AND_CLEAR_LOCK_SCRIPT },
-  swrWaitSnapshot: { numberOfKeys: 2, lua: WAIT_SNAPSHOT_SCRIPT },
-} satisfies Record<ScriptName, Parameters<Redis['defineCommand']>[1]>
-
-const registeredClients = new WeakSet<Redis>()
-
-export function registerLockCommands(redis: Redis): SwrRedis {
-  if (!registeredClients.has(redis)) {
-    for (const [name, definition] of Object.entries(LOCK_SCRIPTS)) {
-      redis.defineCommand(name, definition)
-    }
-    registeredClients.add(redis)
-  }
-  return redis as SwrRedis
 }
 
 export class RedisLock {

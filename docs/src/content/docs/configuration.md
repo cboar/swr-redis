@@ -1,6 +1,6 @@
 ---
 title: Configure clients and caches
-description: Option defaults and scopes, dynamic TTLs, the in-memory LRU cache, and advanced tuning for locks and ioredis timeouts.
+description: Option defaults and scopes, dynamic TTLs, the in-memory LRU cache, and advanced tuning for locks and Redis timeouts.
 ---
 
 Set shared defaults on `createSwrClient` and override them per cache on
@@ -14,7 +14,7 @@ Durations are in seconds.
 
 | Option | Set on | Description |
 | --- | --- | --- |
-| `redis` | Client | Required. Your `ioredis` connection. |
+| `redis` | Client | Required. Your `redis` (node-redis) or `ioredis` client. |
 | `prefix` | Client | Namespace isolating every Redis key written by this client. Default: `'default'`. |
 | `key` | Cache | Required. Static string, or `(context) => string`. |
 | `fetch` | Cache | Required. `(context, meta) => Promise<value>`. See [fetch results](/swr-redis/fetch-results/). |
@@ -67,7 +67,7 @@ call with `memory: false`.
 ```ts
 const swrWithMemory = createSwrClient({
   redis,
-  codec: msgpackrCodec(),
+  codec,
   prefix: 'my-app:prod',
   memory: {
     maxEntries: 2_000,
@@ -112,29 +112,47 @@ sources, or set `0` to disable it.
 automatically until `fetch` settles or `fetchTimeout` fires). A longer
 `pollInterval` reduces Redis reads at the cost of extra wait latency.
 
-### Set ioredis command timeouts
+### Set Redis command timeouts
 
-Configure `commandTimeout` (in milliseconds) and `maxRetriesPerRequest` on your
-`ioredis` connection. Caller `signal` cancellation is checked between Redis
-commands rather than interrupting commands in flight, so these settings bound
-how long a stalled Redis command can block a call. A timed-out command is
-treated as a [Redis failure](/swr-redis/consistency/#failure-strategies).
+Caller `signal` cancellation is checked between Redis commands rather than
+interrupting commands in flight, so your client's settings bound how long a
+stalled Redis command can block a call. A timed-out command is treated as a
+[Redis failure](/swr-redis/consistency/#failure-strategies).
+
+- **node-redis.** `commandOptions.timeout` only bounds a command waiting to be
+  sent. On 6.4+, add `rejectInFlight: true` (experimental) so it also bounds a
+  stalled reply. `disableOfflineQueue: true` fails commands fast while
+  disconnected. Sentinel retries a command on a failed primary up to
+  `maxCommandRediscovers` times.
+- **Keep node-redis reconnecting.** `socket.socketTimeout` is an inactivity
+  timer, and the default `reconnectStrategy` does not reconnect after it fires,
+  so an idle client stays closed and every call is a Redis failure. Pair it with
+  a shorter `pingInterval`, or use a `reconnectStrategy` that always reconnects.
+- **ioredis.** Set `commandTimeout` (in milliseconds) and `maxRetriesPerRequest`.
+
+A manual Sentinel failover can pause node-redis commands for longer than
+`lockTtl`. Fetches finishing during it are returned but not cached.
 
 For caches with large payloads, duplicate the connection with a longer timeout
-and create a second client sharing the same `prefix`:
+and create a second client sharing the same `prefix` (with `ioredis`, set
+`commandTimeout` instead):
 
 ```ts
-const fastRedis = new Redis({ host: '127.0.0.1', port: 6379, commandTimeout: 2_000 })
+const fastRedis = await createClient({
+  commandOptions: { timeout: 2_000, rejectInFlight: true },
+}).connect()
 const fastSwr = createSwrClient({
   redis: fastRedis,
-  codec: msgpackrCodec(),
+  codec,
   prefix: 'my-app:prod',
 })
 
-const largePayloadRedis = fastRedis.duplicate({ commandTimeout: 10_000 })
+const largePayloadRedis = await fastRedis
+  .duplicate({ commandOptions: { timeout: 10_000, rejectInFlight: true } })
+  .connect()
 const largePayloadSwr = createSwrClient({
   redis: largePayloadRedis,
-  codec: msgpackrCodec(),
+  codec,
   prefix: 'my-app:prod',
 })
 ```

@@ -6,7 +6,7 @@ import { connectRedis, uniquePrefix } from '../helpers/redis.ts'
 import { createTestClient } from '../helpers/client.ts'
 
 test(
-  'Integration: ioredis keyPrefix applies to data keys, lock keys, batch commits, and polling',
+  'Integration: ioredis keyPrefix applies to data keys, lock keys, batch commits, polling, and invalidation',
   { timeout: 5000 },
   async (t) => {
     const keyPrefix = uniquePrefix('it-prefix')
@@ -72,5 +72,19 @@ test(
     await waiting.promise
     await polled.set(undefined, 'committed')
     assert.equal(await pending, 'committed')
+
+    // invalidate and invalidateKeys unlink the prefixed data and lock keys.
+    await observer.set(`${keyPrefix}${lockKey('order')}`, 'other-owner', 'PX', 5000)
+    await orders.invalidate('')
+    assert.equal(await observer.getBuffer(`${keyPrefix}${dataKey('order')}`), null)
+    assert.equal(await observer.get(`${keyPrefix}${lockKey('order')}`), null)
+    assert.ok(await observer.getBuffer(`${keyPrefix}${dataKey('order:next')}`))
+    await swr.invalidateKeys(['order:next', 'polled'])
+    for (const key of ['order:next', 'polled']) {
+      assert.equal(await observer.getBuffer(`${keyPrefix}${dataKey(key)}`), null)
+    }
+    assert.deepEqual(await observer.keys(`${keyPrefix}SWR2:?:${ns}:*`), [])
+    assert.equal(await orders.get(''), 'primary')
+    assert.equal(fetches, 2)
   },
 )

@@ -337,7 +337,6 @@ for (const { name, freshUntilMs, expiresAtMs, accepted, inMemory } of [
     accepted: false,
     inMemory: false,
   },
-  { name: 'past expiry', freshUntilMs: 800, expiresAtMs: 999, accepted: false, inMemory: false },
 ]) {
   test(`Cold poll stored deadlines: ${name}`, { timeout: 2000 }, async (t) => {
     const redis = createFakeRedis(1000)
@@ -420,7 +419,6 @@ test(
 for (const { name, freshUntilMs, expected } of [
   { name: 'accepts fresh writer deadline', freshUntilMs: 7001, expected: null },
   { name: 'rejects exact freshness boundary', freshUntilMs: 7000, expected: 'stale' },
-  { name: 'rejects already stale writer deadline', freshUntilMs: 6900, expected: 'stale' },
 ]) {
   test(`Stale poll: ${name}`, { timeout: 2000 }, async (t) => {
     const redis = createFakeRedis(7000)

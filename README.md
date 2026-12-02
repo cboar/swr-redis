@@ -12,6 +12,12 @@ By default, callers get cached values while one process refreshes stale entries.
 ## Install
 
 ```sh
+npm install swr-redis redis
+```
+
+`ioredis` is fully supported too. Pass an `ioredis` client wherever the examples use `redis`:
+
+```sh
 npm install swr-redis ioredis
 ```
 
@@ -22,7 +28,7 @@ Install `msgpackr` as well if you use `msgpackrCodec()` below (`npm install msgp
 In this example, `db` is your application’s data access layer.
 
 ```ts
-import { Redis } from 'ioredis'
+import { createClient } from 'redis'
 import { createSwrClient } from 'swr-redis'
 import { msgpackrCodec } from 'swr-redis/codecs/msgpackr'
 
@@ -31,7 +37,9 @@ interface User {
   name: string
 }
 
-const redis = new Redis(process.env.REDIS_URL!)
+const redis = await createClient({ url: process.env.REDIS_URL })
+  .on('error', (err) => console.error('Redis client error', err))
+  .connect()
 
 const swr = createSwrClient({
   redis,
@@ -91,7 +99,7 @@ When Redis fails before a fetch, both strategies return an unexpired stale value
 
 ## Compatibility
 
-The package is ESM-only, ships TypeScript declarations, and requires Node.js 24+ and `ioredis ^5.11.1 || ^6.0.0`. `msgpackr ^2.1.4` is an optional peer dependency for `msgpackrCodec`. Standalone Redis and Redis Sentinel are supported. Redis Cluster is unsupported. Your application owns the Redis connection.
+The package is ESM-only, ships TypeScript declarations, and requires Node.js 24+ and either `redis` (node-redis, after calling `connect()`) or `ioredis`. `msgpackr` is an optional peer dependency for `msgpackrCodec`. Standalone Redis and Redis Sentinel are supported. Redis Cluster is unsupported. Your application owns the Redis connection.
 
 ## Documentation
 

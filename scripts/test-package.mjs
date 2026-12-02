@@ -17,9 +17,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const temporary = mkdtempSync(join(tmpdir(), 'swr-package-'))
 
+// ioredis-v5.3 pins the oldest supported release.
 const peerTargets = [
-  { ioredis: 'ioredis-v5', ioredisMajor: 5, bson: 'bson-v6', bsonMajor: 6 },
+  { ioredis: 'ioredis-v5.3', ioredisMajor: 5, bson: 'bson-v6', bsonMajor: 6, minimum: true },
   { ioredis: 'ioredis', ioredisMajor: 6, bson: 'bson', bsonMajor: 7 },
+]
+
+// redis-v6.0 pins the oldest supported release.
+const nodeRedisTargets = [
+  { redis: 'redis-v6.0', redisMajor: 6, minimum: true },
+  { redis: 'redis', redisMajor: 6 },
 ]
 
 function installPackage(tarballPath, runDir, dependencies) {
@@ -45,6 +52,34 @@ function runConsumer(runDir, file) {
   })
 }
 
+function typecheck(runDir, file) {
+  copyFileSync(join(root, 'tests/package', file), join(runDir, file))
+  for (const [moduleKind, resolution] of [
+    ['nodenext', 'nodenext'],
+    ['esnext', 'bundler'],
+  ]) {
+    execFileSync(
+      process.execPath,
+      [
+        join(root, 'node_modules/typescript/bin/tsc'),
+        '--noEmit',
+        '--strict',
+        '--exactOptionalPropertyTypes',
+        '--skipLibCheck',
+        'false',
+        '--target',
+        'es2024',
+        '--module',
+        moduleKind,
+        '--moduleResolution',
+        resolution,
+        file,
+      ],
+      { cwd: runDir, stdio: 'inherit' },
+    )
+  }
+}
+
 function installedVersion(runDir, name, major) {
   const { version } = JSON.parse(
     readFileSync(join(runDir, 'node_modules', name, 'package.json'), 'utf8'),
@@ -61,74 +96,70 @@ try {
   const tarballPath = join(temporary, tarball)
   const testedVersions = []
 
+  // The core, v8, and JSON codecs must work without the optional bson, msgpackr, and redis peers.
+  const minimalDir = join(temporary, 'consumer-minimal')
+  const installed = installPackage(tarballPath, minimalDir, [['ioredis', 'ioredis']])
+  runConsumer(minimalDir, 'minimal-consumer.mjs')
+
+  const manifest = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'))
+  assert.equal(manifest.name, 'swr-redis')
+  assert.equal(manifest.main, './dist/index.js')
+  assert.equal(manifest.types, './dist/index.d.ts')
+  assert.equal(manifest.peerDependencies?.ioredis, '^5.3.1 || ^6.0.0')
+  assert.equal(manifest.peerDependencies?.redis, '^6.0.0')
+  for (const optional of ['ioredis', 'msgpackr', 'redis']) {
+    assert.equal(manifest.peerDependenciesMeta?.[optional]?.optional, true)
+  }
+  assert.equal(manifest.sideEffects, false)
+  for (const entry of Object.values(manifest.exports)) {
+    const mapPath = join(installed, `${entry.types}.map`)
+    const map = JSON.parse(readFileSync(mapPath, 'utf8'))
+    assert.deepEqual(
+      map.sources.map((source) => join(dirname(mapPath), source)),
+      [join(installed, entry.source)],
+    )
+  }
+  for (const file of readdirSync(join(installed, 'dist'), { recursive: true })) {
+    if (!file.endsWith('.map')) continue
+    const mapPath = join(installed, 'dist', file)
+    const map = JSON.parse(readFileSync(mapPath, 'utf8'))
+    for (const source of map.sources) {
+      assert.ok(readFileSync(join(dirname(mapPath), source), 'utf8'))
+    }
+  }
+
   for (const target of peerTargets) {
     const runDir = join(temporary, `consumer-${target.ioredis}`)
-    const installed = installPackage(tarballPath, runDir, [
+    installPackage(tarballPath, runDir, [
       ['bson', target.bson],
       ['ioredis', target.ioredis],
       ['msgpackr', 'msgpackr'],
       ['@types', '@types'],
     ])
     const ioredisVersion = installedVersion(runDir, 'ioredis', target.ioredisMajor)
+    if (target.minimum) {
+      assert.equal(`^${ioredisVersion}`, manifest.peerDependencies.ioredis.split(' || ')[0])
+    }
     const bsonVersion = installedVersion(runDir, 'bson', target.bsonMajor)
     testedVersions.push(`ioredis ${ioredisVersion} + bson ${bsonVersion}`)
-
-    const manifest = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'))
-    assert.equal(manifest.name, 'swr-redis')
-    assert.equal(manifest.main, './dist/index.js')
-    assert.equal(manifest.types, './dist/index.d.ts')
-    assert.equal(manifest.peerDependencies?.ioredis, '^5.11.1 || ^6.0.0')
-    assert.equal(manifest.peerDependenciesMeta?.msgpackr?.optional, true)
-    assert.equal(manifest.sideEffects, false)
-    for (const entry of Object.values(manifest.exports)) {
-      const mapPath = join(installed, `${entry.types}.map`)
-      const map = JSON.parse(readFileSync(mapPath, 'utf8'))
-      assert.deepEqual(
-        map.sources.map((source) => join(dirname(mapPath), source)),
-        [join(installed, entry.source)],
-      )
-    }
-    for (const file of readdirSync(join(installed, 'dist'), { recursive: true })) {
-      if (!file.endsWith('.map')) continue
-      const mapPath = join(installed, 'dist', file)
-      const map = JSON.parse(readFileSync(mapPath, 'utf8'))
-      for (const source of map.sources) {
-        assert.ok(readFileSync(join(dirname(mapPath), source), 'utf8'))
-      }
-    }
-
     runConsumer(runDir, 'consumer.mjs')
-    copyFileSync(join(root, 'tests/package/consumer.ts'), join(runDir, 'consumer.ts'))
-    for (const [moduleKind, resolution] of [
-      ['nodenext', 'nodenext'],
-      ['esnext', 'bundler'],
-    ]) {
-      execFileSync(
-        process.execPath,
-        [
-          join(root, 'node_modules/typescript/bin/tsc'),
-          '--noEmit',
-          '--strict',
-          '--exactOptionalPropertyTypes',
-          '--skipLibCheck',
-          'false',
-          '--target',
-          'es2024',
-          '--module',
-          moduleKind,
-          '--moduleResolution',
-          resolution,
-          'consumer.ts',
-        ],
-        { cwd: runDir, stdio: 'inherit' },
-      )
-    }
+    typecheck(runDir, 'consumer.ts')
   }
 
-  // The core, v8, and JSON codecs must work without the optional bson and msgpackr peers.
-  const minimalDir = join(temporary, 'consumer-minimal')
-  installPackage(tarballPath, minimalDir, [['ioredis', 'ioredis']])
-  runConsumer(minimalDir, 'minimal-consumer.mjs')
+  for (const target of nodeRedisTargets) {
+    const runDir = join(temporary, `consumer-${target.redis}`)
+    installPackage(tarballPath, runDir, [
+      ['redis', target.redis],
+      ['@types', '@types'],
+    ])
+    const redisVersion = installedVersion(runDir, 'redis', target.redisMajor)
+    if (target.minimum) {
+      assert.equal(`^${redisVersion}`, manifest.peerDependencies.redis)
+    }
+    testedVersions.push(`redis ${redisVersion}`)
+    runConsumer(runDir, 'node-redis-consumer.mjs')
+    typecheck(runDir, 'node-redis-consumer.ts')
+  }
 
   console.log(
     `Packed JavaScript, public exports, and consumer declarations passed (${testedVersions.join(', ')}).`,

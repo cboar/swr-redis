@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { SwrTimeoutError, SwrValidationError, SwrWriteBatch, type SwrEvent } from '../src/index.ts'
-import { registerLockCommands } from '../src/lock.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import { DEFAULTS } from '../src/options.ts'
 import { createFakeRedis } from './fake-redis.ts'
@@ -171,7 +170,7 @@ test('Events: error reasons and severities', { timeout: 5000 }, async (t) => {
 
   assert.deepEqual(
     await errors((redis, onEvent) => {
-      registerLockCommands(redis).swrCommitAndRelease = async () => '0'
+      redis.swrCommitAndRelease = async () => '0'
       return createTestClient({ redis, onEvent })
         .cache({ key: 'k', fetch: async () => 'v' })
         .get()
@@ -183,7 +182,7 @@ test('Events: error reasons and severities', { timeout: 5000 }, async (t) => {
     // A failed commit falls back to the fetched value under either strategy, naming the whole batch.
     assert.deepEqual(
       await errors(async (redis, onEvent) => {
-        registerLockCommands(redis).swrCommitAndRelease = async () => failing()
+        redis.swrCommitAndRelease = async () => failing()
         const cache = createTestClient({ redis, onEvent, failureStrategy }).cache({
           key: 'p',
           fetch: async () =>
@@ -208,7 +207,7 @@ test(
   async () => {
     // Sync throws and async rejections never reach the cache or leak unhandled rejections.
     const redis = createFakeRedis(1000)
-    registerLockCommands(redis).swrCommitAndRelease = async () => {
+    redis.swrCommitAndRelease = async () => {
       throw new Error('commit failed')
     }
     const throwing = createTestClient({
@@ -256,7 +255,7 @@ test(
 
 test('Events: heartbeat renewal failures emit lock_renewal_failure stamped with key and cache', async () => {
   const redis = createFakeRedis()
-  registerLockCommands(redis).swrExtendLock = async () => {
+  redis.swrExtendLock = async () => {
     throw new Error('renew failed')
   }
   const { events, onEvent } = recorder()
