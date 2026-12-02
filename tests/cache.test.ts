@@ -41,9 +41,9 @@ function hashTag(name: string) {
 
 test('Redis keys: type letter first and hash tag last, so data and lock share a Cluster slot', () => {
   const keys = createRedisKeys('app')
-  assert.equal(keys.data('user:42'), 'SWR2:D:YXBw:{user:42}')
-  assert.equal(keys.lock('user:42'), 'SWR2:L:YXBw:{user:42}')
-  for (const key of ['user:42', 'a{b}c', 'a}b', '{x}']) {
+  assert.equal(keys.data('user:42'), 'SWR2:D:YXBw:{:user:42}')
+  assert.equal(keys.lock('user:42'), 'SWR2:L:YXBw:{:user:42}')
+  for (const key of ['user:42', 'a{b}c', 'a}b', '{x}', '}', '}x']) {
     assert.equal(hashTag(keys.data(key)), hashTag(keys.lock(key)), key)
     assert.notEqual(hashTag(keys.data(key)), keys.data(key), key)
   }

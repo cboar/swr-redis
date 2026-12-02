@@ -17,7 +17,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const temporary = mkdtempSync(join(tmpdir(), 'swr-package-'))
 
+// ioredis-v5.3 pins the oldest supported release.
 const peerTargets = [
+  { ioredis: 'ioredis-v5.3', ioredisMajor: 5, bson: 'bson-v6', bsonMajor: 6, minimum: true },
   { ioredis: 'ioredis-v5', ioredisMajor: 5, bson: 'bson-v6', bsonMajor: 6 },
   { ioredis: 'ioredis', ioredisMajor: 6, bson: 'bson', bsonMajor: 7 },
 ]
@@ -104,7 +106,7 @@ try {
   assert.equal(manifest.name, 'swr-redis')
   assert.equal(manifest.main, './dist/index.js')
   assert.equal(manifest.types, './dist/index.d.ts')
-  assert.equal(manifest.peerDependencies?.ioredis, '^5.11.1 || ^6.0.0')
+  assert.equal(manifest.peerDependencies?.ioredis, '^5.3.1 || ^6.0.0')
   assert.equal(manifest.peerDependencies?.redis, '^6.0.0')
   for (const optional of ['ioredis', 'msgpackr', 'redis']) {
     assert.equal(manifest.peerDependenciesMeta?.[optional]?.optional, true)
@@ -136,6 +138,9 @@ try {
       ['@types', '@types'],
     ])
     const ioredisVersion = installedVersion(runDir, 'ioredis', target.ioredisMajor)
+    if (target.minimum) {
+      assert.equal(`^${ioredisVersion}`, manifest.peerDependencies.ioredis.split(' || ')[0])
+    }
     const bsonVersion = installedVersion(runDir, 'bson', target.bsonMajor)
     testedVersions.push(`ioredis ${ioredisVersion} + bson ${bsonVersion}`)
     runConsumer(runDir, 'consumer.mjs')

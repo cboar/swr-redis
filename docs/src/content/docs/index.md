@@ -27,13 +27,13 @@ npm install swr-redis ioredis
 ```
 
 The example below uses `msgpackrCodec()`, which needs the optional peer
-`msgpackr` (`^2.1.4`). Install it with `npm install msgpackr`. See
+`msgpackr`. Install it with `npm install msgpackr`. See
 [codecs](/swr-redis/codecs/) for zero-dependency and MongoDB options.
 
 The package is ESM-only, requires Node.js 24 or newer, and supports `redis`
-`^6.0.0` (node-redis: call `client.connect()` first, no need to await it) or
-`ioredis` `^5.11.1 || ^6.0.0`. Standalone Redis and Redis Sentinel are
-supported. Redis Cluster is not supported.
+(node-redis: call `client.connect()` first, no need to await it) or `ioredis`.
+Standalone Redis and Redis Sentinel are supported. Redis Cluster is not
+supported.
 
 ## Create a client
 
