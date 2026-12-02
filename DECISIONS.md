@@ -75,7 +75,7 @@ direct fetch; `failureStrategy` applies to Redis failures only.
 There is no caller deadline option; callers pass `AbortSignal.timeout`. The
 signal is checked between Redis commands rather than raced against them, so no
 reply arrives after the caller has left and no late lock grant needs cleanup.
-An abort may wait for the current reply; the client's command or socket timeout
+An abort may wait for the current reply. The client's command or socket timeout
 bounds a stalled Redis.
 
 ## The writer sets freshness and expiry

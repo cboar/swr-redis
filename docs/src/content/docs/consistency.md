@@ -62,7 +62,7 @@ or call `drain()` before closing Redis on shutdown.
 // AWS Lambda (no keep-alive hook): refreshing caller waits inline, bounded by fetchTimeout
 const lambdaSwr = createSwrClient({
   redis,
-  codec: msgpackrCodec(),
+  codec,
   runtime: 'serverless',
   fetchTimeout: 7,
 })
@@ -70,20 +70,20 @@ const lambdaSwr = createSwrClient({
 // Vercel / Next.js: global hook keeps refreshes alive after the response
 const vercelSwr = createSwrClient({
   redis,
-  codec: msgpackrCodec(),
+  codec,
   runtime: 'serverless',
   waitUntil,
 })
 
 // Cloudflare Workers: per-request hook (routes that omit it refresh inline)
-const workerSwr = createSwrClient({ redis, codec: msgpackrCodec(), runtime: 'serverless' })
+const workerSwr = createSwrClient({ redis, codec, runtime: 'serverless' })
 const user = await userCache.get('u_123', {
   waitUntil: (promise) => ctx.waitUntil(promise),
 })
 
 // Long-running servers: stop accepting requests, drain refreshes, then close Redis
 await swr.drain()
-await redis.quit()
+await redis.close() // ioredis: redis.quit()
 ```
 
 Without a `waitUntil` hook in serverless, work left behind after a caller's

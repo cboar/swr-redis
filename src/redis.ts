@@ -40,7 +40,7 @@ interface NodeRedisSentinel {
   ): Promise<unknown>
 }
 
-/** A connected node-redis 6 client, standalone or Sentinel (`createSentinel`). */
+/** A node-redis 6 client with `connect()` called, standalone or Sentinel (`createSentinel`). */
 export type SwrNodeRedisClient = NodeRedisStandalone | NodeRedisSentinel
 
 type LuaFlag = '0' | '1'

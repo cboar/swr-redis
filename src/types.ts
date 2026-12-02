@@ -122,7 +122,7 @@ export interface SwrSharedOptions {
 }
 
 export interface SwrClientOptions extends SwrSharedOptions {
-  /** ioredis or connected node-redis client, standalone or Sentinel. Redis Cluster is not supported. */
+  /** ioredis client, or node-redis client with `connect()` called. Redis Cluster is not supported. */
   redis: SwrIoredisClient | SwrNodeRedisClient
   /** Namespace prefix isolating every Redis key written by this client. Default: `'default'`. */
   prefix?: string
