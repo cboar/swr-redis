@@ -99,7 +99,7 @@ When Redis fails before a fetch, both strategies return an unexpired stale value
 
 ## Compatibility
 
-The package is ESM-only, ships TypeScript declarations, and requires Node.js 24+ and either `redis` (node-redis, after calling `connect()`) or `ioredis`. `msgpackr` is an optional peer dependency for `msgpackrCodec`. Standalone Redis and Redis Sentinel are supported. Redis Cluster is unsupported. Your application owns the Redis connection.
+The package is ESM-only, ships TypeScript declarations, and requires Node.js 24+ and either `redis` (node-redis, after calling `connect()`) or `ioredis`. `msgpackr` is an optional peer dependency for `msgpackrCodec`. Standalone Redis, Redis Sentinel, and Redis Cluster are supported. Your application owns the Redis connection.
 
 ## Documentation
 

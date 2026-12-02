@@ -39,13 +39,11 @@ return "1"
 `
 
 export const COMMIT_AND_RELEASE_SCRIPT = `
-if redis.call("GET", KEYS[1]) ~= ARGV[1] then
+if redis.call("GET", KEYS[2]) ~= ARGV[1] then
   return "0"
 end
-for i = 2, #KEYS do
-  redis.call("SET", KEYS[i], ARGV[2 * i - 2], "PX", ARGV[2 * i - 1])
-end
-redis.call("UNLINK", KEYS[1])
+redis.call("SET", KEYS[1], ARGV[2], "PX", ARGV[3])
+redis.call("UNLINK", KEYS[2])
 return "1"
 `
 
@@ -139,12 +137,15 @@ export class RedisLock {
     return (await this.redis.swrCooldownLock(this.key, this.token, cooldownMs)) === '1'
   }
 
-  async commit(entries: readonly RedisWriteEntry[]) {
-    const args: (string | Buffer | number)[] = [this.key]
-    for (const entry of entries) args.push(entry.dataKey)
-    args.push(this.token)
-    for (const entry of entries) args.push(entry.buffer, entry.ttlMs)
-    return (await this.redis.swrCommitAndRelease(1 + entries.length, args)) === '1'
+  async commit({ dataKey, buffer, ttlMs }: RedisWriteEntry) {
+    const committed = await this.redis.swrCommitAndRelease(
+      dataKey,
+      this.key,
+      this.token,
+      buffer,
+      ttlMs,
+    )
+    return committed === '1'
   }
 
   async release() {

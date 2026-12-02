@@ -94,16 +94,22 @@ export function createClientInternals(init: ClientInternalsInit): ClientInternal
     },
 
     async invalidate(keys, strategy, emit = init.emit) {
-      const pending = memory.beginWrite(keys.map((key) => ({ key })))
-      try {
-        await redis.unlink(keys.flatMap((k) => [redisKeys.data(k), redisKeys.lock(k)]))
-      } catch (err) {
-        memory.settle(pending, 'evict')
-        const redisError = reportRedisError(keys, err, strategy, emit)
-        if (redisError) throw redisError
-        return
-      }
-      memory.settle(pending, 'evict')
+      // One UNLINK per key, since Cluster rejects keys from different slots in one command.
+      const results = await Promise.allSettled(
+        keys.map(async (key) => {
+          const pending = memory.beginWrite({ key })
+          try {
+            await redis.unlink([redisKeys.data(key), redisKeys.lock(key)])
+          } finally {
+            memory.settle(pending, 'evict')
+          }
+        }),
+      )
+      const [first, ...rest] = keys.filter((_, i) => results[i]!.status === 'rejected')
+      if (first === undefined) return
+      const { reason } = results.find((result) => result.status === 'rejected')!
+      const redisError = reportRedisError([first, ...rest], reason, strategy, emit)
+      if (redisError) throw redisError
     },
   }
 }

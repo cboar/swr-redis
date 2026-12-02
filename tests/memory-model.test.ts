@@ -11,7 +11,7 @@ import type { Envelope } from '../src/envelope.ts'
 import { createEventEmitter } from '../src/events.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import type { SwrRedis } from '../src/redis.ts'
-import type { LruMemory, PendingWrites, ReadGuard } from '../src/memory.ts'
+import type { LruMemory, PendingWrite, ReadGuard } from '../src/memory.ts'
 import { DEFAULTS, resolveClientOptions } from '../src/options.ts'
 import { SwrWriteBatch } from '../src/wrappers.ts'
 import { createFakeRedis } from './fake-redis.ts'
@@ -94,6 +94,7 @@ function splitmix32(seed: number): () => number {
 
 const COMMANDS = Object.keys({
   getBuffer: true,
+  set: true,
   unlink: true,
   swrAcquireLock: true,
   swrCooldownLock: true,
@@ -109,8 +110,9 @@ const LOSSY = [
   'swrAcquireLock',
   'unlink',
   'swrCommitAndRelease',
+  'set',
 ]
-const RESENT = ['swrAcquireLock', 'swrCommitAndRelease', 'swrSetAndClearLock', 'unlink']
+const RESENT = ['swrAcquireLock', 'swrCommitAndRelease', 'swrSetAndClearLock', 'unlink', 'set']
 
 function faultFor(faults: Faults, name: string, r: number): Fault {
   const writes = faults === 'resends-and-set-failures'
@@ -154,17 +156,17 @@ async function runOnce(
     if (cmd.name === 'swrSetAndClearLock') {
       const [dataKey, , buffer] = cmd.args as [string, string, Buffer]
       recordWrite(logicalKey.get(dataKey)!, decodeEnvelope(buffer).value, cmd)
+    } else if (cmd.name === 'set') {
+      const [dataKey, buffer] = cmd.args as [string, Buffer]
+      recordWrite(logicalKey.get(dataKey)!, decodeEnvelope(buffer).value, cmd)
     } else if (cmd.name === 'unlink') {
       for (const k of cmd.args.flat() as string[]) {
         const key = logicalKey.get(k)
         if (key) recordWrite(key, null, cmd)
       }
     } else if (cmd.name === 'swrCommitAndRelease' && result === '1') {
-      const [numberOfKeys, args] = cmd.args as [number, unknown[]]
-      for (let i = 1; i < numberOfKeys; i++) {
-        const buffer = args[numberOfKeys + 2 * i - 1] as Buffer
-        recordWrite(logicalKey.get(args[i] as string)!, decodeEnvelope(buffer).value, cmd)
-      }
+      const [dataKey, , , buffer] = cmd.args as [string, string, Buffer, Buffer]
+      recordWrite(logicalKey.get(dataKey)!, decodeEnvelope(buffer).value, cmd)
     }
   }
 
@@ -224,12 +226,10 @@ async function runOnce(
       }
     }
     const settle = memory.settle.bind(memory)
-    memory.settle = (pending: PendingWrites, outcome) => {
-      const before = pending.map(({ key }) => entries.get(key))
+    memory.settle = (pending: PendingWrite, outcome) => {
+      const before = entries.get(pending.key)
       settle(pending, outcome)
-      pending.forEach(({ key }, i) => {
-        if (entries.has(key) && entries.get(key) !== before[i]) stats.writePopulations++
-      })
+      if (entries.has(pending.key) && entries.get(pending.key) !== before) stats.writePopulations++
     }
 
     const proc = { name, memory, entries, queue, constraints: { k1: 0, k2: 0 } } as Proc

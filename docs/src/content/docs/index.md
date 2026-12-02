@@ -32,8 +32,7 @@ The example below uses `msgpackrCodec()`, which needs the optional peer
 
 The package is ESM-only, requires Node.js 24 or newer, and supports `redis`
 (node-redis: call `client.connect()` first) or `ioredis`.
-Standalone Redis and Redis Sentinel are supported. Redis Cluster is not
-supported.
+Standalone Redis, Redis Sentinel, and Redis Cluster are supported.
 
 ## Create a client
 

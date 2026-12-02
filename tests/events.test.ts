@@ -179,7 +179,7 @@ test('Events: error reasons and severities', { timeout: 5000 }, async (t) => {
   )
 
   for (const failureStrategy of ['availability', 'protect-source'] as const) {
-    // A failed commit falls back to the fetched value under either strategy, naming the whole batch.
+    // A failed commit falls back to the fetched value under either strategy. No secondary is sent.
     assert.deepEqual(
       await errors(async (redis, onEvent) => {
         redis.swrCommitAndRelease = async () => failing()
@@ -196,7 +196,7 @@ test('Events: error reasons and severities', { timeout: 5000 }, async (t) => {
         })
         assert.equal(await cache.get(), 'v')
       }),
-      ['redis_error_fallback:warn:p,s1,s2'],
+      ['redis_error_fallback:warn:p'],
     )
   }
 })

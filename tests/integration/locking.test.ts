@@ -67,7 +67,7 @@ for (const [label, connect] of compatVariants) {
 
     const payload = Buffer.from('payload')
     assert.equal(
-      await owner.commit([{ dataKey: 'data:compat', buffer: payload, ttlMs: 10_000 }]),
+      await owner.commit({ dataKey: 'data:compat', buffer: payload, ttlMs: 10_000 }),
       true,
     )
     assert.deepEqual(await redis.getBuffer('data:compat'), payload)
@@ -87,6 +87,8 @@ for (const [label, connect] of compatVariants) {
     )
     assert.equal(await owner.acquire(5000), 'acquired')
     assert.equal(await owner.release(), true)
+    await redis.set('data:compat', payload, 'PX', 10_000)
+    assert.deepEqual(await redis.getBuffer('data:compat'), payload)
     await redis.unlink(['data:compat'])
     assert.equal(await redis.getBuffer('data:compat'), null)
   })

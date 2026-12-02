@@ -58,104 +58,50 @@ export function lockContract<Raw extends RawRedis>(
   contract(
     'COMMIT_AND_RELEASE_SCRIPT: atomically sets data key and unlinks lock',
     async (redis, raw) => {
-      const lock = new RedisLock(redis, 'lock:dataset:1')
+      const lock = new RedisLock(redis, 'lock:{dataset:1}')
 
       assert.equal(await lock.acquire(10000), 'acquired')
 
       const buf = Buffer.from('payload-a')
-      const result = await lock.commit([{ dataKey: 'dataset:1:a', buffer: buf, ttlMs: 120_000 }])
+      const result = await lock.commit({ dataKey: 'data:{dataset:1}', buffer: buf, ttlMs: 120_000 })
 
       assert.equal(result, true)
       assert.equal(await raw.get(lock.key), null)
-      assert.deepEqual(await redis.getBuffer('dataset:1:a'), buf)
+      assert.deepEqual(await redis.getBuffer('data:{dataset:1}'), buf)
 
-      await assertTtl(raw, 'dataset:1:a', 120_000)
-      await expire(raw, 'dataset:1:a', 120_000)
-      assert.equal(await redis.getBuffer('dataset:1:a'), null)
+      await assertTtl(raw, 'data:{dataset:1}', 120_000)
+      await expire(raw, 'data:{dataset:1}', 120_000)
+      assert.equal(await redis.getBuffer('data:{dataset:1}'), null)
     },
   )
 
   contract(
-    'COMMIT_AND_RELEASE_SCRIPT: overwrites secondary entries with per-entry PX',
+    'COMMIT_AND_RELEASE_SCRIPT: aborts the write if lock ownership was lost',
     async (redis, raw) => {
-      const lock = new RedisLock(redis, 'lock:dataset:warm')
-
-      await raw.set('dataset:warm:existing', Buffer.from('old'), 'EX', 300)
-      assert.equal(await lock.acquire(10000), 'acquired')
-
-      const primaryBuf = Buffer.from('primary-payload')
-      const replacementBuf = Buffer.from('replacement-payload')
-      const absentBuf = Buffer.from('absent-payload')
-      const result = await lock.commit([
-        { dataKey: 'dataset:warm:primary', buffer: primaryBuf, ttlMs: 120_000 },
-        { dataKey: 'dataset:warm:existing', buffer: replacementBuf, ttlMs: 45_000 },
-        { dataKey: 'dataset:warm:absent', buffer: absentBuf, ttlMs: 180_000 },
-      ])
-
-      assert.equal(result, true)
-      assert.equal(await raw.get(lock.key), null)
-      assert.deepEqual(await redis.getBuffer('dataset:warm:primary'), primaryBuf)
-      assert.deepEqual(await redis.getBuffer('dataset:warm:existing'), replacementBuf)
-      assert.deepEqual(await redis.getBuffer('dataset:warm:absent'), absentBuf)
-      await assertTtl(raw, 'dataset:warm:primary', 120_000)
-      await assertTtl(raw, 'dataset:warm:existing', 45_000)
-      await assertTtl(raw, 'dataset:warm:absent', 180_000)
-    },
-  )
-
-  contract(
-    'COMMIT_AND_RELEASE_SCRIPT: aborts primary and secondary writes if lock ownership lost',
-    async (redis, raw) => {
-      const owner = new RedisLock(redis, 'lock:dataset:2')
-      const stale = new RedisLock(redis, 'lock:dataset:2')
+      const owner = new RedisLock(redis, 'lock:{dataset:2}')
+      const stale = new RedisLock(redis, 'lock:{dataset:2}')
 
       await owner.acquire(5000)
 
-      const result = await stale.commit([
-        { dataKey: 'dataset:2', buffer: Buffer.from('should-not-be-written'), ttlMs: 60_000 },
-        {
-          dataKey: 'dataset:2:warm',
-          buffer: Buffer.from('warm-should-not-be-written'),
-          ttlMs: 30_000,
-        },
-      ])
+      const result = await stale.commit({
+        dataKey: 'data:{dataset:2}',
+        buffer: Buffer.from('should-not-be-written'),
+        ttlMs: 60_000,
+      })
 
       assert.equal(result, false)
-      assert.equal(await raw.get('dataset:2'), null)
-      assert.equal(await raw.get('dataset:2:warm'), null)
+      assert.equal(await raw.get('data:{dataset:2}'), null)
       assert.deepEqual(await redis.getBuffer(owner.key), owner.token)
     },
   )
 
-  contract(
-    'COMMIT_AND_RELEASE_SCRIPT: rejects on mid-script Redis error without rollback',
-    async (redis) => {
-      const lock = new RedisLock(redis, 'lock:dataset:script-err')
-
-      assert.equal(await lock.acquire(10000), 'acquired')
-
-      // Omit the second secondary's PX so Redis errors mid-script after writing primary and secondary 0.
-      await assert.rejects(() =>
-        redis.swrCommitAndRelease(4, [
-          lock.key,
-          'dataset:err:primary',
-          'dataset:err:ok',
-          'dataset:err:bad',
-          lock.token,
-          Buffer.from('primary-ok'),
-          120_000,
-          Buffer.from('warm-ok'),
-          60_000,
-          Buffer.from('warm-missing-px'),
-        ]),
-      )
-
-      assert.deepEqual(await redis.getBuffer(lock.key), lock.token)
-      assert.deepEqual(await redis.getBuffer('dataset:err:primary'), Buffer.from('primary-ok'))
-      assert.deepEqual(await redis.getBuffer('dataset:err:ok'), Buffer.from('warm-ok'))
-      assert.equal(await redis.getBuffer('dataset:err:bad'), null)
-    },
-  )
+  contract('SET: replaces a value with a Buffer and its PX TTL', async (redis, raw) => {
+    await raw.set('dataset:secondary', Buffer.from('old'), 'EX', 300)
+    const buf = Buffer.from([0, 255, 1])
+    await redis.set('dataset:secondary', buf, 'PX', 45_000)
+    assert.deepEqual(await redis.getBuffer('dataset:secondary'), buf)
+    await assertTtl(raw, 'dataset:secondary', 45_000)
+  })
 
   contract(
     'RELEASE_LOCK_SCRIPT: compare-and-unlink releases only if token matches',
@@ -249,21 +195,21 @@ export function lockContract<Raw extends RawRedis>(
   contract(
     'SET_AND_CLEAR_LOCK_SCRIPT: sets data key and unlinks an owner lock or a cooldown marker',
     async (redis, raw) => {
-      const owner = new RedisLock(redis, 'lock:k1')
+      const owner = new RedisLock(redis, 'lock:{k1}')
       await owner.acquire(5000)
 
       const buf = Buffer.from('primed-value')
-      await redis.swrSetAndClearLock('data:k1', 'lock:k1', buf, 1_500)
+      await redis.swrSetAndClearLock('data:{k1}', 'lock:{k1}', buf, 1_500)
 
-      assert.deepEqual(await redis.getBuffer('data:k1'), buf)
-      await assertTtl(raw, 'data:k1', 1_500)
-      assert.equal(await raw.get('lock:k1'), null)
+      assert.deepEqual(await redis.getBuffer('data:{k1}'), buf)
+      await assertTtl(raw, 'data:{k1}', 1_500)
+      assert.equal(await raw.get('lock:{k1}'), null)
 
       await owner.acquire(5000)
       await owner.cooldown(5000)
-      await redis.swrSetAndClearLock('data:k1', 'lock:k1', Buffer.from('fixed'), 60_000)
-      assert.equal(await raw.get('lock:k1'), null)
-      assert.equal(await new RedisLock(redis, 'lock:k1').acquire(5000), 'acquired')
+      await redis.swrSetAndClearLock('data:{k1}', 'lock:{k1}', Buffer.from('fixed'), 60_000)
+      assert.equal(await raw.get('lock:{k1}'), null)
+      assert.equal(await new RedisLock(redis, 'lock:{k1}').acquire(5000), 'acquired')
     },
   )
 }

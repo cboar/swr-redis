@@ -375,3 +375,45 @@ test('SwrWriteBatch: union with SwrNoCache and plain return values works in one 
   assert.deepEqual(await plain.get(), plainBatchShaped)
   assert.equal(await redis.getBuffer(toDataKey('other')), null)
 })
+
+test('SwrWriteBatch: secondaries are SET in parallel only after the primary commits', async (t) => {
+  for (const commit of ['committed', 'lock lost', 'error'] as const) {
+    const redis = createFakeRedis(1000)
+    useRedisClock(t, redis)
+    const log: string[] = []
+    const execute = redis.swrCommitAndRelease.bind(redis)
+    redis.swrCommitAndRelease = async (...args) => {
+      log.push('commit')
+      if (commit === 'error') throw new Error('commit failed')
+      return commit === 'committed' ? execute(...args) : '0'
+    }
+    const set = redis.set.bind(redis)
+    redis.set = async (key, ...rest) => {
+      log.push(`set ${key}`)
+      const reply = await set(key, ...rest)
+      log.push(`done ${key}`)
+      return reply
+    }
+    const cache = createTestClient({ redis }).cache({
+      key: 'p',
+      fetch: async () =>
+        new SwrWriteBatch({
+          primary: 'p',
+          secondary: [
+            { key: 's1', value: 1 },
+            { key: 's2', value: 2 },
+          ],
+        }),
+    })
+
+    assert.equal(await cache.get(), 'p')
+    const [s1, s2] = [toDataKey('s1'), toDataKey('s2')]
+    assert.deepEqual(
+      log,
+      commit === 'committed'
+        ? ['commit', `set ${s1}`, `set ${s2}`, `done ${s1}`, `done ${s2}`]
+        : ['commit'],
+      commit,
+    )
+  }
+})

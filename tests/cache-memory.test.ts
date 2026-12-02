@@ -383,7 +383,7 @@ test('Failed writes evict memory and report the affected keys under both failure
   assert.deepEqual(keyless.keys, [])
 })
 
-test('Memory: a rejected commit reply evicts every batch key, whether or not the commit executed', async (t) => {
+test('Memory: a rejected commit reply sends no secondary, whether or not the commit executed', async (t) => {
   for (const executed of [false, true]) {
     const { redis, cache } = memoryHarness<string, string>(t, {
       key: (key) => key,
@@ -398,15 +398,69 @@ test('Memory: a rejected commit reply evicts every batch key, whether or not the
       if (executed) await execute(...args)
       throw new Error('commit reply lost')
     }
+    const sets = redis.setCallCount
     assert.equal(await cache.get('p'), 'p-new')
+    assert.equal(redis.setCallCount, sets)
     assert.equal(await redis.get(toLockKey('p')), null)
     const reads = countReads(redis)
-    assert.equal(await cache.get('sec'), executed ? 'sec-new' : 'sec-old', `executed=${executed}`)
-    assert.equal(reads.count, 1, `executed=${executed}`)
+    assert.equal(await cache.get('sec'), 'sec-old', `executed=${executed}`)
+    assert.equal(reads.count, 0, `executed=${executed}`)
   }
 })
 
-test('Memory: a resent commit that reports lock_lost still evicts, and a delayed read cannot reinstall the old value', async (t) => {
+test('Memory: a resent commit that reports lock_lost evicts the warm primary, blocks a delayed read, and sends no secondary', async (t) => {
+  const events: SwrEvent[] = []
+  const fetchEntered = Promise.withResolvers<void>()
+  const fetchGate = Promise.withResolvers<void>()
+  const { redis, cache } = memoryHarness<string, string>(
+    t,
+    {
+      key: (key) => key,
+      ttl: 60,
+      fetch: async () => {
+        fetchEntered.resolve()
+        await fetchGate.promise
+        return new SwrWriteBatch({
+          primary: 'p-new',
+          secondary: [{ key: 'sec', value: 'sec-new' }],
+        })
+      },
+    },
+    { onEvent: (event) => events.push(event) },
+  )
+  await cache.set('sec', 'sec-old')
+  const refresh = cache.get('p')
+  await fetchEntered.promise
+
+  // Another writer stores 'p-old' during the fetch. One read of it is held, another warms memory.
+  await redis.set(toDataKey('p'), stored('p-old'))
+  const getBuffer = redis.getBuffer.bind(redis)
+  const delayed = gateCommand(getBuffer, 'after execution')
+  redis.getBuffer = delayed.command
+  const delayedRead = cache.get('p')
+  await delayed.entered
+  redis.getBuffer = getBuffer
+  assert.equal(await cache.get('p'), 'p-old')
+
+  // The first run commits and releases the lock. Its reply is lost and the resent run finds no lock.
+  const execute = redis.swrCommitAndRelease.bind(redis)
+  redis.swrCommitAndRelease = async (...args) => {
+    await execute(...args)
+    return execute(...args)
+  }
+  fetchGate.resolve()
+  assert.equal(await refresh, 'p-new')
+  assert.ok(events.some((e) => e.type === 'error' && e.reason === 'lock_lost'))
+
+  delayed.release()
+  assert.equal(await delayedRead, 'p-old')
+  const reads = countReads(redis)
+  assert.equal(await cache.get('p'), 'p-new')
+  assert.equal(await cache.get('sec'), 'sec-old')
+  assert.equal(reads.count, 1)
+})
+
+test('Memory: a failed secondary SET evicts only that key and reports it, and the caller still gets the value', async (t) => {
   const events: SwrEvent[] = []
   const { redis, cache } = memoryHarness<string, string>(
     t,
@@ -414,34 +468,51 @@ test('Memory: a resent commit that reports lock_lost still evicts, and a delayed
       key: (key) => key,
       ttl: 60,
       fetch: async () =>
-        new SwrWriteBatch({ primary: 'p-new', secondary: [{ key: 'sec', value: 'sec-new' }] }),
+        new SwrWriteBatch({
+          primary: 'p-new',
+          secondary: [
+            { key: 's1', value: 's1-new' },
+            { key: 's2', value: 's2-new' },
+          ],
+        }),
     },
     { onEvent: (event) => events.push(event) },
   )
-  await redis.set(toDataKey('sec'), stored('sec-old'))
-  const getBuffer = redis.getBuffer.bind(redis)
-  const delayed = gateCommand(getBuffer, 'after execution')
-  redis.getBuffer = delayed.command
-  const delayedRead = cache.get('sec')
-  await delayed.entered
-  redis.getBuffer = getBuffer
-  assert.equal(await cache.get('sec'), 'sec-old') // warms memory
-
-  // The first run commits and releases the lock; its reply is lost and the resent run finds no lock.
-  const execute = redis.swrCommitAndRelease.bind(redis)
-  redis.swrCommitAndRelease = async (...args) => {
-    await execute(...args)
-    return execute(...args)
+  await cache.set('s1', 's1-old')
+  await cache.set('s2', 's2-old')
+  const failure = new Error('SET reply lost')
+  const set = redis.set.bind(redis)
+  redis.set = async (key, ...rest) => {
+    await set(key, ...rest)
+    if (key === toDataKey('s1')) throw failure
+    return 'OK'
   }
-  assert.equal(await cache.get('p'), 'p-new')
-  assert.ok(events.some((e) => e.type === 'error' && e.reason === 'lock_lost'))
 
-  delayed.release()
-  assert.equal(await delayedRead, 'sec-old')
+  const result = await cache.getWithMeta('p')
+  assert.equal(result.value, 'p-new')
+  assert.equal(result.source, 'fetch')
+  assert.ok(result.timing)
+  assert.deepEqual(
+    events.filter((event) => event.type === 'error' || event.type === 'refresh'),
+    [
+      { type: 'refresh', trigger: 'cold_miss', key: 'p', durationMs: 0 },
+      {
+        type: 'error',
+        reason: 'redis_error_fallback',
+        severity: 'warn',
+        key: 's1',
+        keys: ['s1'],
+        err: failure,
+      },
+    ],
+  )
+
   const reads = countReads(redis)
-  assert.equal(await cache.get('sec'), 'sec-new')
   assert.equal(await cache.get('p'), 'p-new')
-  assert.equal(reads.count, 2)
+  assert.equal(await cache.get('s2'), 's2-new')
+  assert.equal(reads.count, 0)
+  assert.equal(await cache.get('s1'), 's1-new')
+  assert.equal(reads.count, 1)
 })
 
 test('Codec: an encode error fails before Redis without changing existing entries', async (t) => {
@@ -594,14 +665,14 @@ test('Memory: a stale Redis read does not take an LRU slot from a fresh entry', 
 })
 
 test('Memory: a write settled synchronously from decode blocks the populate', async (t) => {
-  let invalidation: Promise<void> | undefined
+  let write: Promise<void> | undefined
   const { redis, cache } = memoryHarness<{ tag: string }>(t, {
     key: 'sync-settle',
     codec: {
       encode: (v) => Buffer.from(v.tag),
       decode: (bytes) => {
         const tag = Buffer.from(bytes).toString()
-        if (tag === 'old') invalidation ??= cache.invalidate()
+        if (tag === 'old') write ??= cache.set(undefined, { tag: 'unsent' })
         return { tag }
       },
     },
@@ -614,10 +685,10 @@ test('Memory: a write settled synchronously from decode blocks the populate', as
   const pending = cache.get()
   await read.entered
   await redis.set(toDataKey('sync-settle'), stored({ tag: 'new' }, 5000, codec))
-  // The invalidation's Redis call throws before any await, so it settles inside decode.
-  redis.unlink = (() => {
+  // The set's Redis call throws before any await, so it settles inside decode.
+  redis.swrSetAndClearLock = (() => {
     throw new RangeError('Maximum call stack size exceeded')
-  }) as typeof redis.unlink
+  }) as typeof redis.swrSetAndClearLock
   read.release()
   assert.equal((await pending).tag, 'old')
   assert.deepEqual(await cache.get(), { tag: 'new' })

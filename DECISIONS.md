@@ -42,9 +42,16 @@ across all processes. The swap checks ownership, so a racing `set` or
 `invalidate`, which clears the lock, wins without leaving a cooldown behind.
 
 `set` and `invalidate` clear the lock so a fetch already in flight cannot commit
-older data over them. Batch writes guard only the primary key's lock, so
-concurrent writers can race on secondary keys. Redis also does not roll back
-earlier commands if a later write in the commit script fails.
+older data over them.
+
+Each command and script touches only one logical key's data and lock, which
+share a hash tag, so all of them run on Redis Cluster. This departs from
+committing a whole batch in one script, which Cluster rejects for keys in
+different slots. Batch secondaries are written with plain `SET`s, unguarded and
+not atomic with the primary, so concurrent writers can race on them. They are
+written only after the primary commits, so a writer that lost the lock writes
+none of them, and the caller waits for them so a follow-up `get` of a prefetched
+page hits.
 
 ## Lock winners skip a second read
 

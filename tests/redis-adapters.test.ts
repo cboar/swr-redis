@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { createSwrClient, SwrValidationError } from '../src/index.ts'
+import { createSwrClient } from '../src/index.ts'
 import {
   ACQUIRE_LOCK_SCRIPT,
   COMMIT_AND_RELEASE_SCRIPT,
@@ -17,13 +17,13 @@ import { testCodec } from './helpers/envelope.ts'
 const BUFFER_REPLIES = { typeMapping: { 36: Buffer } }
 const sha = (lua: string) => createHash('sha1').update(lua).digest('hex')
 
-function createIoredisStub(isCluster = false) {
+function createIoredisStub() {
   const defined: string[] = []
   const stub = {
-    isCluster,
     callBuffer: () => assert.fail('callBuffer must not be used'),
     sendCommand: () => assert.fail('sendCommand must not be used on ioredis'),
     getBuffer: async () => null,
+    set: async () => 'OK',
     unlink: async () => 0,
     defineCommand: (name: string) => {
       defined.push(name)
@@ -32,8 +32,10 @@ function createIoredisStub(isCluster = false) {
   return { stub: stub satisfies SwrIoredisClient, defined }
 }
 
+type Args = readonly (string | Buffer)[]
+
 interface SentCommand {
-  args: readonly (string | Buffer)[]
+  args: Args
   options: unknown
 }
 
@@ -41,7 +43,7 @@ interface SentCommand {
 function createNodeRedisStub(...replies: unknown[]) {
   const sent: SentCommand[] = []
   const client: SwrNodeRedisClient = {
-    async sendCommand(args, options) {
+    async sendCommand(args: Args, options?: unknown) {
       sent.push({ args, options })
       const reply = replies.shift()
       if (reply instanceof Error) throw reply
@@ -67,15 +69,6 @@ test('toSwrRedis: a client with callBuffer takes the ioredis path even though it
   ])
 })
 
-test('createSwrClient: rejects an ioredis Cluster before defining any command', () => {
-  const { stub, defined } = createIoredisStub(true)
-  assert.throws(
-    () => createSwrClient({ redis: stub, codec: testCodec }),
-    (err) => err instanceof SwrValidationError && /Cluster/.test(err.message),
-  )
-  assert.deepEqual(defined, [])
-})
-
 test('createSwrClient: defines the lock scripts once per ioredis client', () => {
   const { stub, defined } = createIoredisStub()
   createSwrClient({ redis: stub, codec: testCodec })
@@ -89,19 +82,23 @@ test('createSwrClient: defines the lock scripts once per ioredis client', () => 
   assert.equal(other.defined.length, count)
 })
 
-test('node-redis adapter: GET maps blob strings to Buffers and UNLINK sends no reply mapping', async () => {
+test('node-redis adapter: GET maps blob strings to Buffers, and SET and UNLINK send no reply mapping', async () => {
   const value = Buffer.from('entry')
-  const { redis, sent } = createNodeRedisStub(value, null, 2)
+  const { redis, sent } = createNodeRedisStub(value, null, 'OK', 2)
 
   assert.equal(await redis.getBuffer('k1'), value)
   assert.equal(await redis.getBuffer('k2'), null)
+  await redis.set('k1', value, 'PX', 45_000)
   assert.equal(await redis.unlink(['k1', 'k2']), 2)
 
   assert.deepEqual(sent, [
     { args: ['GET', 'k1'], options: BUFFER_REPLIES },
     { args: ['GET', 'k2'], options: BUFFER_REPLIES },
+    { args: ['SET', 'k1', value, 'PX', '45000'], options: undefined },
     { args: ['UNLINK', 'k1', 'k2'], options: undefined },
   ])
+  // SET sends the caller's buffer without copying it.
+  assert.equal(sent[2]!.args[2], value)
   assert.equal(sent[0]!.options, sent[1]!.options)
 })
 
@@ -138,43 +135,27 @@ test('node-redis adapter: lock scripts send EVALSHA with stringified numbers and
   assert.equal(sent[4]!.args[5], data)
 })
 
-test('node-redis adapter: swrCommitAndRelease flattens keys and per-entry arguments in order', async () => {
+test('node-redis adapter: swrCommitAndRelease sends the data and lock keys, then token, value, and PX', async () => {
   const token = Buffer.from('tokentok')
-  const primary = Buffer.from('primary')
-  const secondary = Buffer.from('secondary')
+  const value = Buffer.from('primary')
   const { redis, sent } = createNodeRedisStub(Buffer.from('1'))
 
-  const reply = await redis.swrCommitAndRelease(3, [
-    'lock',
-    'data:a',
-    'data:b',
-    token,
-    primary,
-    120_000,
-    secondary,
-    45_000,
-  ])
-
-  assert.equal(reply, '1')
+  assert.equal(await redis.swrCommitAndRelease('data', 'lock', token, value, 120_000), '1')
   assert.deepEqual(sent, [
     {
       args: [
         'EVALSHA',
         sha(COMMIT_AND_RELEASE_SCRIPT),
-        '3',
+        '2',
+        'data',
         'lock',
-        'data:a',
-        'data:b',
         token,
-        primary,
+        value,
         '120000',
-        secondary,
-        '45000',
       ],
       options: BUFFER_REPLIES,
     },
   ])
-  assert.equal(sent[0]!.args[7], primary)
 })
 
 test('node-redis adapter: swrWaitSnapshotBuffer returns the header and lock Buffers as replied', async () => {
@@ -227,7 +208,7 @@ test('node-redis Sentinel: every command, including the EVAL retry, is routed to
   const sent: (SentCommand & { isReadonly: boolean | undefined })[] = []
   const redis = toSwrRedis({
     getMasterNode: () => undefined,
-    async sendCommand(isReadonly, args, options) {
+    async sendCommand(isReadonly: boolean | undefined, args: Args, options?: unknown) {
       sent.push({ isReadonly, args, options })
       const reply = replies.shift()
       if (reply instanceof Error) throw reply
@@ -249,4 +230,39 @@ test('node-redis Sentinel: every command, including the EVAL retry, is routed to
     ],
   )
   assert.equal(sent[0]!.options, sent[2]!.options)
+})
+
+test('node-redis Cluster: every command, including the EVAL retry, is routed to the primary by its first key', async () => {
+  const replies: unknown[] = [null, 'OK', 0, noscript(), Buffer.from('1')]
+  const sent: (SentCommand & { firstKey: unknown; isReadonly: boolean | undefined })[] = []
+  const redis = toSwrRedis({
+    getSlotMaster: () => undefined,
+    async sendCommand(
+      firstKey: string | Buffer | undefined,
+      isReadonly: boolean | undefined,
+      args: Args,
+      options?: unknown,
+    ) {
+      sent.push({ firstKey, isReadonly, args, options })
+      const reply = replies.shift()
+      if (reply instanceof Error) throw reply
+      return reply
+    },
+  })
+
+  assert.equal(await redis.getBuffer('data'), null)
+  await redis.set('data', Buffer.from('value'), 'PX', 1000)
+  assert.equal(await redis.unlink(['data', 'lock']), 0)
+  assert.equal(await redis.swrSetAndClearLock('data', 'lock', Buffer.from('value'), 1000), '1')
+
+  assert.deepEqual(
+    sent.map(({ firstKey, isReadonly, args }) => [firstKey, isReadonly, args[0]]),
+    [
+      ['data', false, 'GET'],
+      ['data', false, 'SET'],
+      ['data', false, 'UNLINK'],
+      ['data', false, 'EVALSHA'],
+      ['data', false, 'EVAL'],
+    ],
+  )
 })

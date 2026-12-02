@@ -41,7 +41,7 @@ test('RedisLock.startRenewal: renews the full lockTtl every 40% of it, without a
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
   const ttls = trackRenewals(redis)
-  const lock = new RedisLock(redis, 'lock:heartbeat')
+  const lock = new RedisLock(redis, 'lock:{heartbeat}')
   await lock.acquire(100)
 
   const renewal = lock.startRenewal(100, {
@@ -58,7 +58,7 @@ test('RedisLock.startRenewal: renews the full lockTtl every 40% of it, without a
   await tick(t, redis, 40)
   assert.equal(ttls.length, 10)
   assert.equal(
-    await lock.commit([{ dataKey: 'data:heartbeat', buffer: Buffer.from('ok'), ttlMs: 60_000 }]),
+    await lock.commit({ dataKey: 'data:{heartbeat}', buffer: Buffer.from('ok'), ttlMs: 60_000 }),
     true,
   )
 })

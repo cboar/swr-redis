@@ -24,6 +24,27 @@ function holds(entry: KeyEntry | null, token: unknown) {
   return entry !== null && entry.value.equals(toBuffer(token))
 }
 
+// Redis Cluster hash slot: CRC16/XMODEM of the key, or of a non-empty `{tag}`, mod 16384.
+function hashSlot(key: string) {
+  const open = key.indexOf('{')
+  const close = key.indexOf('}', open + 1)
+  const hashed = open !== -1 && close > open + 1 ? key.slice(open + 1, close) : key
+  let crc = 0
+  for (const byte of Buffer.from(hashed)) {
+    crc ^= byte << 8
+    for (let bit = 0; bit < 8; bit++) crc = (crc & 0x8000 ? (crc << 1) ^ 0x1021 : crc << 1) & 0xffff
+  }
+  return crc % 16384
+}
+
+// Every command and script must run on Redis Cluster.
+function requireOneSlot(...keys: string[]) {
+  const slot = hashSlot(keys[0]!)
+  if (keys.some((key) => hashSlot(key) !== slot)) {
+    throw new Error("CROSSSLOT Keys in request don't hash to the same slot")
+  }
+}
+
 type LuaFlag = '0' | '1'
 
 interface KeyEntry {
@@ -118,6 +139,7 @@ export class FakeRedis implements SwrRedis {
   }
 
   async unlink(...keys: (string | readonly string[])[]): Promise<number> {
+    requireOneSlot(...keys.flat())
     return this.removeKeys(...keys.flat())
   }
 
@@ -163,24 +185,16 @@ export class FakeRedis implements SwrRedis {
   }
 
   async swrCommitAndRelease(
-    numberOfKeys: number,
-    args: readonly (string | Buffer | number)[],
+    dataKey: string,
+    lockKey: string,
+    token: Buffer,
+    buffer: Buffer,
+    ttlMs: number,
   ): Promise<LuaFlag> {
     this.evalCallCount++
-    const keys = args.slice(0, numberOfKeys).map(String)
-    const argv = args.slice(numberOfKeys)
-    const lockKey = keys[0]!
-    if (!holds(this.cleanExpired(lockKey), argv[0])) return '0'
-
-    for (let i = 1; i < keys.length; i++) {
-      const dataKey = keys[i]!
-      const value = argv[i * 2 - 1]
-      const ttlMs = argv[i * 2]
-      if (value === undefined || ttlMs === undefined) {
-        throw new Error("ERR wrong number of arguments for 'set' command")
-      }
-      this.storeValue(dataKey, value, 'PX', Number(ttlMs))
-    }
+    requireOneSlot(dataKey, lockKey)
+    if (!holds(this.cleanExpired(lockKey), token)) return '0'
+    this.storeValue(dataKey, buffer, 'PX', ttlMs)
     this.removeKeys(lockKey)
     return '1'
   }
@@ -192,6 +206,7 @@ export class FakeRedis implements SwrRedis {
     ttlMs: number,
   ): Promise<LuaFlag> {
     this.evalCallCount++
+    requireOneSlot(dataKey, lockKey)
     this.storeValue(dataKey, buffer, 'PX', ttlMs)
     this.removeKeys(lockKey)
     return '1'
@@ -210,6 +225,7 @@ export class FakeRedis implements SwrRedis {
     lastHeaderByte: number,
   ): Promise<[Buffer, Buffer | null]> {
     this.evalCallCount++
+    requireOneSlot(dataKey, lockKey)
     // GETRANGE replies with an empty string for a missing key and clamps the end.
     const data = this.cleanExpired(dataKey)
     const lock = this.cleanExpired(lockKey)
@@ -226,7 +242,6 @@ export function createFakeRedis(initialTime?: number): FakeRedis {
 // exist, so defineCommand has nothing to add.
 export function createFakeIoredis(initialTime?: number) {
   return Object.assign(new FakeRedis(initialTime), {
-    isCluster: false,
     callBuffer(): never {
       throw new Error('callBuffer is not supported by FakeRedis')
     },
@@ -238,12 +253,12 @@ export function createFakeIoredis(initialTime?: number) {
 // reply NOSCRIPT until first sent with EVAL, as after a SCRIPT FLUSH.
 export function createFakeNodeRedis(initialTime?: number) {
   const fake = new FakeRedis(initialTime)
-  const scripts: Record<string, (args: any[], numberOfKeys: number) => Promise<unknown>> = {
+  const scripts: Record<string, (args: any[]) => Promise<unknown>> = {
     [ACQUIRE_LOCK_SCRIPT]: ([key, token, ms]) => fake.swrAcquireLock(key, token, Number(ms)),
     [COOLDOWN_LOCK_SCRIPT]: ([key, token, ms]) => fake.swrCooldownLock(key, token, Number(ms)),
     [EXTEND_LOCK_SCRIPT]: ([key, token, ms]) => fake.swrExtendLock(key, token, Number(ms)),
-    [COMMIT_AND_RELEASE_SCRIPT]: (args, numberOfKeys) =>
-      fake.swrCommitAndRelease(numberOfKeys, args),
+    [COMMIT_AND_RELEASE_SCRIPT]: ([data, lock, token, value, ms]) =>
+      fake.swrCommitAndRelease(data, lock, token, value, Number(ms)),
     [RELEASE_LOCK_SCRIPT]: ([key, token]) => fake.swrReleaseLock(key, token),
     [SET_AND_CLEAR_LOCK_SCRIPT]: ([data, lock, value, ms]) =>
       fake.swrSetAndClearLock(data, lock, value, Number(ms)),
@@ -253,8 +268,9 @@ export function createFakeNodeRedis(initialTime?: number) {
   const loaded = new Map<string, string>()
   const client = {
     async sendCommand(args: readonly (string | Buffer)[], options?: { typeMapping?: object }) {
-      const [command, target, numberOfKeys, ...rest] = args
+      const [command, target, , ...rest] = args
       if (command === 'GET') return fake.getBuffer(String(target))
+      if (command === 'SET') return fake.set(String(target), args[2]!, ...args.slice(3))
       if (command === 'UNLINK') return fake.unlink(args.slice(1).map(String))
       let lua: string | undefined
       if (command === 'EVAL') {
@@ -266,7 +282,7 @@ export function createFakeNodeRedis(initialTime?: number) {
       }
       const run = lua === undefined ? undefined : scripts[lua]
       if (!run) throw new Error(`FakeNodeRedis does not support ${String(command)}`)
-      const reply = await run(rest, Number(numberOfKeys))
+      const reply = await run(rest)
       return typeof reply === 'string' && options?.typeMapping ? Buffer.from(reply) : reply
     },
   }

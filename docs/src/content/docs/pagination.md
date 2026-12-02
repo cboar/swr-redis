@@ -1,10 +1,10 @@
 ---
 title: Pagination and prefetching
-description: Cache offset-paginated queries and prefetch the following pages in the same Redis write.
+description: Cache offset-paginated queries and prefetch the following pages with the same fetch.
 ---
 
 `createSwrPaginatedCache` from `swr-redis/pagination` caches one page per
-key and optionally prefetches following pages in the same write. It returns a
+key and optionally prefetches following pages with the same fetch. It returns a
 regular `SwrCache<SwrPaginatedPage<TItem>, Context>`. The example builds on
 `swr` from [getting started](/swr-redis/).
 
@@ -76,7 +76,7 @@ returns it.
 When `prefetchPages > 0`, `fetch` receives `skip = pageIndex * pageSize` and
 `limit = pageSize * (1 + prefetchPages)`. The first `pageSize` items form the
 requested page; remaining items are sliced into up to `prefetchPages` additional
-pages and committed via [`SwrWriteBatch`](/swr-redis/fetch-results/).
+pages and written after it via [`SwrWriteBatch`](/swr-redis/fetch-results/).
 Trailing empty pages are not written.
 
 - All written pages share `totalDocs`, the requested page's `ttl` and `stale`,

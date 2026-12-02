@@ -30,7 +30,6 @@ import {
 } from './options.ts'
 import { awaitWithin, pollDelayMs, sleep, startBoundedFetch, type FetchFailure } from './timing.ts'
 import type {
-  SwrNonEmptyKeys,
   SwrCache,
   SwrCacheOptions,
   SwrCacheWrite,
@@ -83,7 +82,8 @@ type PreparedCommit<T> =
   | {
       kind: 'write'
       value: T
-      entries: readonly [PreparedWrite, ...PreparedWrite[]]
+      primary: PreparedWrite
+      secondary: readonly PreparedWrite[]
       durationMs: number
     }
 
@@ -200,7 +200,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       this.options.memoryEnabled,
     )
 
-    const pending = memory.beginWrite([write])
+    const pending = memory.beginWrite(write)
     try {
       await redis.swrSetAndClearLock(write.dataKey, keys.lock(key), write.buffer, write.ttlMs)
     } catch (err) {
@@ -645,12 +645,17 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       this.prepareWrite(write, cachedAtMs, req.useMemory)
     const { codec } = this.options
     const primary = prepare({ key: req.key, value, lifetime, codec })
-    const entries: [PreparedWrite, ...PreparedWrite[]] = [
-      primary,
-      ...(batch?.secondary ?? []).map((write) => prepare(resolveSecondary(write, lifetime, codec))),
-    ]
+    const secondary = (batch?.secondary ?? []).map((write) =>
+      prepare(resolveSecondary(write, lifetime, codec)),
+    )
 
-    return { kind: 'write', value: primary.value, entries, durationMs: Date.now() - startedAt }
+    return {
+      kind: 'write',
+      value: primary.value,
+      primary,
+      secondary,
+      durationMs: Date.now() - startedAt,
+    }
   }
 
   private async commit(
@@ -660,33 +665,46 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     trigger: RefreshTrigger,
   ) {
     const { memory } = this.client
-    const { value, entries, durationMs } = prepared
-    const pending = memory.beginWrite(entries)
+    const { value, primary, secondary, durationMs } = prepared
+    const pending = memory.beginWrite(primary)
 
     let committed: boolean
     try {
-      committed = await lock.commit(entries)
+      committed = await lock.commit(primary)
     } catch (err) {
       // The commit may still have run in Redis, so evict memory. Return the value even under
       // protect-source because fetch already succeeded.
       memory.settle(pending, 'evict')
-      const [primary, ...secondary] = entries
-      const keys: SwrNonEmptyKeys = [primary.key, ...secondary.map((entry) => entry.key)]
-      this.emit?.(errorEvent('redis_error_fallback', req.key, { keys, err }))
+      this.emit?.(errorEvent('redis_error_fallback', req.key, { keys: [req.key], err }))
       // Release in the background so the caller doesn't wait out a second Redis timeout.
       this.client.track(this.safeRelease(req, lock), req.waitUntil)
       return fetched(value)
     }
 
     // Evict even when the lock was lost: if a reply was lost, a resend after reconnecting can find
-    // no lock because the first run already wrote every key.
+    // no lock because the first run already wrote the key.
     memory.settle(pending, committed ? 'populate' : 'evict')
-    this.emit?.(
-      committed
-        ? { type: 'refresh', trigger, key: req.key, durationMs }
-        : errorEvent('lock_lost', req.key, { durationMs }),
-    )
-    return fetched(value, committed ? entries[0].timing : undefined)
+    if (!committed) {
+      this.emit?.(errorEvent('lock_lost', req.key, { durationMs }))
+      return fetched(value)
+    }
+    this.emit?.({ type: 'refresh', trigger, key: req.key, durationMs })
+    await Promise.all(secondary.map((entry) => this.writeSecondary(entry)))
+    return fetched(value, primary.timing)
+  }
+
+  // Secondaries may live in other Cluster slots, so each gets its own unguarded SET.
+  private async writeSecondary(entry: PreparedWrite) {
+    const { redis, memory } = this.client
+    const pending = memory.beginWrite(entry)
+    try {
+      await redis.set(entry.dataKey, entry.buffer, 'PX', entry.ttlMs)
+    } catch (err) {
+      memory.settle(pending, 'evict')
+      this.emit?.(errorEvent('redis_error_fallback', entry.key, { keys: [entry.key], err }))
+      return
+    }
+    memory.settle(pending, 'populate')
   }
 
   private async safeRelease(req: CacheRequest<Context>, lock: RedisLock) {
