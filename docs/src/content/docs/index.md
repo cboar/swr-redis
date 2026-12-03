@@ -189,7 +189,7 @@ await swr.invalidateKeys([userCache.key('u_123'), userCache.key('u_456')])
 - [Configuration](/swr-redis/configuration/): option defaults, dynamic
   TTLs, in-memory caching, and timeouts.
 - [Fetch results](/swr-redis/fetch-results/): skip caching a result or
-  write related keys together.
+  write related keys from the same fetch.
 - [Pagination](/swr-redis/pagination/): cache offset-paginated queries
   and prefetch following pages.
 - [Consistency and failures](/swr-redis/consistency/): stale handling,

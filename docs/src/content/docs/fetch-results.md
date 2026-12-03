@@ -6,8 +6,8 @@ description: Read fetch metadata, skip caching individual results with SwrNoCach
 A cache's `fetch(context, meta)` returns the value to cache. It can also return
 `new SwrNoCache(value)` to skip caching that result, or
 `new SwrWriteBatch({ primary, ttl?, stale?, secondary? })` to override write
-lifetimes and write related keys together. Examples build on `swr` from
-[getting started](/swr-redis/).
+lifetimes and write related keys from the same fetch. Examples build on `swr`
+from [getting started](/swr-redis/).
 
 ## Fetch metadata
 
