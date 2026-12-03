@@ -134,6 +134,14 @@ a cache expecting `'decoded'`.
 
 ## Redis clients
 
-The ioredis adapter keeps named methods and `defineCommand` instead of sharing a
-raw `callBuffer`/`sendCommand` path with node-redis: ioredis `callBuffer` breaks
-under `enableAutoPipelining` (sending the key as the command name).
+The ioredis adapter runs scripts through `defineCommand` instead of sending
+`EVALSHA` itself. `callBuffer` breaks under `enableAutoPipelining`,
+`evalshaBuffer` is missing from the ioredis typings, and ioredis 5.3 Cluster
+autopipelining groups commands by their first argument, which for `EVALSHA` is
+the SHA rather than a key. All scripts are defined when a client is first
+wrapped, because ioredis pipelines copy the defined scripts when they are
+created.
+
+Yes/no scripts reply with the strings `"1"` and `"0"`, not integers: ioredis
+`stringNumbers` turns integer replies into strings, while string replies arrive
+as Buffers from both adapters.

@@ -17,7 +17,7 @@ lockContract(
   'RedisLock (fake Redis)',
   async () => {
     const redis = createFakeRedis(1000)
-    return { redis, raw: redis }
+    return { redis: redis.port(), raw: redis }
   },
   async (redis, _key, ms) => {
     redis.advanceTime(ms)
@@ -41,7 +41,7 @@ test('RedisLock.startRenewal: renews the full lockTtl every 40% of it, without a
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
   const ttls = trackRenewals(redis)
-  const lock = new RedisLock(redis, 'lock:{heartbeat}')
+  const lock = new RedisLock(redis.port(), 'lock:{heartbeat}')
   await lock.acquire(100)
 
   const renewal = lock.startRenewal(100, {
@@ -67,7 +67,7 @@ test('RedisLock.startRenewal: reports renewal errors while active, keeps renewin
   t.mock.timers.enable({ apis: ['setInterval'] })
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
-  const lock = new RedisLock(redis, 'lock:renew-error')
+  const lock = new RedisLock(redis.port(), 'lock:renew-error')
   await lock.acquire(100)
 
   let attempts = 0
@@ -102,7 +102,7 @@ test('RedisLock.startRenewal: a negative reply while active marks the lock lost 
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
   const ttls = trackRenewals(redis)
-  const lock = new RedisLock(redis, 'lock:lost')
+  const lock = new RedisLock(redis.port(), 'lock:lost')
   await lock.acquire(100)
 
   let lost = 0

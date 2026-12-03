@@ -8,6 +8,7 @@ export function createTestClient(
     Partial<Pick<SwrClientOptions, 'codec'>> & { redis: SwrClientOptions['redis'] | FakeRedis },
 ): SwrClient {
   const { redis, ...rest } = options
-  if (redis instanceof FakeRedis) return createSwrClientFrom(redis, { codec: testCodec, ...rest })
+  if (redis instanceof FakeRedis)
+    return createSwrClientFrom(redis.port(), { codec: testCodec, ...rest })
   return createSwrClient({ codec: testCodec, ...rest, redis })
 }

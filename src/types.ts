@@ -122,7 +122,10 @@ export interface SwrSharedOptions {
 }
 
 export interface SwrClientOptions extends SwrSharedOptions {
-  /** ioredis client, or node-redis client with `connect()` called. Standalone, Sentinel, or Cluster. */
+  /**
+   * ioredis client, or node-redis client with `connect()` called. Standalone, Sentinel, or Cluster.
+   * An ioredis Cluster should keep the default `scaleReads: 'master'`, since replica reads can lag.
+   */
   redis: SwrIoredisClient | SwrNodeRedisClient
   /** Namespace prefix isolating every Redis key written by this client. Default: `'default'`. */
   prefix?: string

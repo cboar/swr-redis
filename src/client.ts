@@ -3,7 +3,7 @@ import { createEventEmitter, reportRedisError, type Emit } from './events.ts'
 import { createRedisKeys, requireNonEmpty, type RedisKeys } from './keys.ts'
 import { disabledMemory, LruMemory, type MemoryStore } from './memory.ts'
 import { resolveClientOptions, type ResolvedClientOptions } from './options.ts'
-import { toSwrRedis, type SwrRedis } from './redis.ts'
+import { toRedisPort, type RedisPort } from './redis.ts'
 import type {
   SwrCache,
   SwrCacheOptions,
@@ -15,11 +15,11 @@ import type {
 
 export function createSwrClient(options: SwrClientOptions): SwrClient {
   const { redis, ...rest } = options
-  return createSwrClientFrom(toSwrRedis(redis), rest)
+  return createSwrClientFrom(toRedisPort(redis), rest)
 }
 
 export function createSwrClientFrom(
-  redis: SwrRedis,
+  redis: RedisPort,
   options: Omit<SwrClientOptions, 'redis'>,
 ): SwrClient {
   const { onEvent, waitUntil, ...config } = options
@@ -59,7 +59,7 @@ export function createSwrClientFrom(
 }
 
 interface ClientInternalsInit {
-  readonly redis: SwrRedis
+  readonly redis: RedisPort
   readonly keys: RedisKeys
   readonly memory: MemoryStore
   readonly options: ResolvedClientOptions
@@ -105,10 +105,13 @@ export function createClientInternals(init: ClientInternalsInit): ClientInternal
           }
         }),
       )
-      const [first, ...rest] = keys.filter((_, i) => results[i]!.status === 'rejected')
-      if (first === undefined) return
-      const { reason } = results.find((result) => result.status === 'rejected')!
-      const redisError = reportRedisError([first, ...rest], reason, strategy, emit)
+      const failed = results.flatMap((result, i) =>
+        result.status === 'rejected' ? [{ key: keys[i]!, err: result.reason }] : [],
+      )
+      const [first, ...rest] = failed
+      if (!first) return
+      const failedKeys = [first.key, ...rest.map((f) => f.key)] as const
+      const redisError = reportRedisError(failedKeys, first.err, strategy, emit)
       if (redisError) throw redisError
     },
   }

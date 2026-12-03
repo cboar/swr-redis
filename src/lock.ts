@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import type { SwrRedis } from './redis.ts'
+import { defineScript, type RedisPort, type Script } from './redis.ts'
 
 // Held in the lock key after a failed fetch. Owner tokens are 8 bytes, so it can't collide.
 export const COOLDOWN_MARKER = 'CD'
@@ -7,7 +7,7 @@ const COOLDOWN_MARKER_BUFFER = Buffer.from(COOLDOWN_MARKER)
 
 export type AcquireOutcome = 'acquired' | 'busy' | 'cooldown'
 
-export const ACQUIRE_LOCK_SCRIPT = `
+const ACQUIRE_LOCK_SCRIPT = `
 local owner = redis.call("GET", KEYS[1])
 if owner == "${COOLDOWN_MARKER}" then
   return "cooldown"
@@ -19,7 +19,7 @@ redis.call("SET", KEYS[1], ARGV[1], "PX", ARGV[2])
 return "acquired"
 `
 
-export const EXTEND_LOCK_SCRIPT = `
+const EXTEND_LOCK_SCRIPT = `
 if redis.call("GET", KEYS[1]) ~= ARGV[1] then
   return "0"
 end
@@ -30,7 +30,7 @@ end
 return tostring(redis.call("PEXPIRE", KEYS[1], ttl))
 `
 
-export const COOLDOWN_LOCK_SCRIPT = `
+const COOLDOWN_LOCK_SCRIPT = `
 if redis.call("GET", KEYS[1]) ~= ARGV[1] then
   return "0"
 end
@@ -38,7 +38,7 @@ redis.call("SET", KEYS[1], "${COOLDOWN_MARKER}", "PX", ARGV[2])
 return "1"
 `
 
-export const COMMIT_AND_RELEASE_SCRIPT = `
+const COMMIT_AND_RELEASE_SCRIPT = `
 if redis.call("GET", KEYS[2]) ~= ARGV[1] then
   return "0"
 end
@@ -47,23 +47,55 @@ redis.call("UNLINK", KEYS[2])
 return "1"
 `
 
-export const RELEASE_LOCK_SCRIPT = `
+const RELEASE_LOCK_SCRIPT = `
 if redis.call("GET", KEYS[1]) == ARGV[1] then
   return tostring(redis.call("UNLINK", KEYS[1]))
 end
 return "0"
 `
 
-export const SET_AND_CLEAR_LOCK_SCRIPT = `
+const SET_AND_CLEAR_LOCK_SCRIPT = `
 redis.call("SET", KEYS[1], ARGV[1], "PX", ARGV[2])
 redis.call("UNLINK", KEYS[2])
 return "1"
 `
 
 // Waiters read only the entry's header with the lock, so polls never download the value.
-export const WAIT_SNAPSHOT_SCRIPT = `
+const WAIT_SNAPSHOT_SCRIPT = `
 return { redis.call("GETRANGE", KEYS[1], 0, ARGV[1]), redis.call("GET", KEYS[2]) }
 `
+
+// Yes/no scripts return "1" or "0" strings: ioredis `stringNumbers` would turn integer replies
+// into strings, while string replies arrive as Buffers from both adapters.
+export const SCRIPTS = {
+  acquireLock: defineScript('AcquireLock', 1, ACQUIRE_LOCK_SCRIPT),
+  extendLock: defineScript('ExtendLock', 1, EXTEND_LOCK_SCRIPT),
+  cooldownLock: defineScript('CooldownLock', 1, COOLDOWN_LOCK_SCRIPT),
+  commitAndRelease: defineScript('CommitAndRelease', 2, COMMIT_AND_RELEASE_SCRIPT),
+  releaseLock: defineScript('ReleaseLock', 1, RELEASE_LOCK_SCRIPT),
+  setAndClearLock: defineScript('SetAndClearLock', 2, SET_AND_CLEAR_LOCK_SCRIPT),
+  waitSnapshot: defineScript('WaitSnapshot', 2, WAIT_SNAPSHOT_SCRIPT),
+}
+
+const isYes = (reply: unknown) => String(reply) === '1'
+
+export async function setAndClearLock(
+  redis: RedisPort,
+  lockKey: string,
+  { dataKey, buffer, ttlMs }: RedisWriteEntry,
+) {
+  await redis.run(SCRIPTS.setAndClearLock, [dataKey, lockKey], [buffer, String(ttlMs)])
+}
+
+export async function waitSnapshot(
+  redis: RedisPort,
+  dataKey: string,
+  lockKey: string,
+  lastHeaderByte: number,
+) {
+  const reply = await redis.run(SCRIPTS.waitSnapshot, [dataKey, lockKey], [String(lastHeaderByte)])
+  return reply as [header: Buffer, lock: Buffer | null]
+}
 
 export function isCooldownMarker(value: Buffer) {
   return value.equals(COOLDOWN_MARKER_BUFFER)
@@ -78,18 +110,22 @@ export interface RedisWriteEntry {
 export class RedisLock {
   readonly key: string
   readonly token = randomBytes(8)
-  private readonly redis: SwrRedis
+  private readonly redis: RedisPort
 
-  constructor(redis: SwrRedis, key: string) {
+  constructor(redis: RedisPort, key: string) {
     this.redis = redis
     this.key = key
   }
 
   async acquire(ttlMs: number) {
-    return this.redis.swrAcquireLock(this.key, this.token, ttlMs)
+    return String(await this.runAsOwner(SCRIPTS.acquireLock, String(ttlMs))) as AcquireOutcome
   }
 
-  // Renews the full lockTtlMs until stop(); renewal errors retry on the next tick.
+  async extend(ttlMs: number) {
+    return isYes(await this.runAsOwner(SCRIPTS.extendLock, String(ttlMs)))
+  }
+
+  // Renews the full lockTtlMs until stop(). Renewal errors retry on the next tick.
   startRenewal(
     lockTtlMs: number,
     callbacks: { onRenewError(err: unknown): void; onLockLost(): void },
@@ -100,11 +136,11 @@ export class RedisLock {
       () => {
         if (renewing) return
         renewing = true
-        void this.redis.swrExtendLock(this.key, this.token, lockTtlMs).then(
+        void this.extend(lockTtlMs).then(
           (extended) => {
             renewing = false
             // A reply after stop() may follow this fetch's own commit or cooldown swap.
-            if (extended === '1' || state !== 'active') return
+            if (extended || state !== 'active') return
             state = 'lost'
             clearInterval(timer)
             callbacks.onLockLost()
@@ -132,23 +168,21 @@ export class RedisLock {
     }
   }
 
-  // Swaps this owner's token for the cooldown marker; returns false if the lock is gone.
+  // Swaps this owner's token for the cooldown marker. Returns false if the lock is gone.
   async cooldown(cooldownMs: number) {
-    return (await this.redis.swrCooldownLock(this.key, this.token, cooldownMs)) === '1'
+    return isYes(await this.runAsOwner(SCRIPTS.cooldownLock, String(cooldownMs)))
   }
 
   async commit({ dataKey, buffer, ttlMs }: RedisWriteEntry) {
-    const committed = await this.redis.swrCommitAndRelease(
-      dataKey,
-      this.key,
-      this.token,
-      buffer,
-      ttlMs,
-    )
-    return committed === '1'
+    const args = [this.token, buffer, String(ttlMs)]
+    return isYes(await this.redis.run(SCRIPTS.commitAndRelease, [dataKey, this.key], args))
   }
 
   async release() {
-    return (await this.redis.swrReleaseLock(this.key, this.token)) === '1'
+    await this.runAsOwner(SCRIPTS.releaseLock)
+  }
+
+  private runAsOwner(script: Script, ...args: string[]) {
+    return this.redis.run(script, [this.key], [this.token, ...args])
   }
 }

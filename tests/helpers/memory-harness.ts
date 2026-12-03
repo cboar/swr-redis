@@ -37,7 +37,7 @@ export function memoryHarness<T, Context = void>(
   useRedisClock(t, redis)
   const { onEvent, ...sharedOptions } = clientOptions
   const internals = createClientInternals({
-    redis,
+    redis: redis.port(),
     keys: createRedisKeys(DEFAULTS.prefix),
     memory,
     options: resolveClientOptions({

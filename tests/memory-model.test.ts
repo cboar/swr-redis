@@ -10,7 +10,7 @@ import { createClientInternals, type ClientInternals } from '../src/client.ts'
 import type { Envelope } from '../src/envelope.ts'
 import { createEventEmitter } from '../src/events.ts'
 import { createRedisKeys } from '../src/keys.ts'
-import type { SwrRedis } from '../src/redis.ts'
+import type { RedisPort } from '../src/redis.ts'
 import type { LruMemory, PendingWrite, ReadGuard } from '../src/memory.ts'
 import { DEFAULTS, resolveClientOptions } from '../src/options.ts'
 import { SwrWriteBatch } from '../src/wrappers.ts'
@@ -92,26 +92,8 @@ function splitmix32(seed: number): () => number {
   }
 }
 
-const COMMANDS = Object.keys({
-  getBuffer: true,
-  set: true,
-  unlink: true,
-  swrAcquireLock: true,
-  swrCooldownLock: true,
-  swrExtendLock: true,
-  swrCommitAndRelease: true,
-  swrReleaseLock: true,
-  swrSetAndClearLock: true,
-  swrWaitSnapshotBuffer: true,
-} satisfies Record<keyof SwrRedis, true>) as (keyof SwrRedis)[]
-const LOSSY = [
-  'getBuffer',
-  'swrWaitSnapshotBuffer',
-  'swrAcquireLock',
-  'unlink',
-  'swrCommitAndRelease',
-  'set',
-]
+// Commands are named by port method, or by script name for `run`.
+const LOSSY = ['get', 'swrWaitSnapshot', 'swrAcquireLock', 'unlink', 'swrCommitAndRelease', 'set']
 const RESENT = ['swrAcquireLock', 'swrCommitAndRelease', 'swrSetAndClearLock', 'unlink', 'set']
 
 function faultFor(faults: Faults, name: string, r: number): Fault {
@@ -160,11 +142,11 @@ async function runOnce(
       const [dataKey, buffer] = cmd.args as [string, Buffer]
       recordWrite(logicalKey.get(dataKey)!, decodeEnvelope(buffer).value, cmd)
     } else if (cmd.name === 'unlink') {
-      for (const k of cmd.args.flat() as string[]) {
+      for (const k of cmd.args as string[]) {
         const key = logicalKey.get(k)
         if (key) recordWrite(key, null, cmd)
       }
-    } else if (cmd.name === 'swrCommitAndRelease' && result === '1') {
+    } else if (cmd.name === 'swrCommitAndRelease' && String(result) === '1') {
       const [dataKey, , , buffer] = cmd.args as [string, string, Buffer, Buffer]
       recordWrite(logicalKey.get(dataKey)!, decodeEnvelope(buffer).value, cmd)
     }
@@ -209,10 +191,14 @@ async function runOnce(
           reject,
         })
       })
-    const conn = {} as Record<keyof SwrRedis, (...args: unknown[]) => Promise<unknown>>
-    for (const cmdName of COMMANDS) {
-      conn[cmdName] = (...args) =>
-        enqueue(cmdName, args, () => Reflect.apply(fake[cmdName], fake, args))
+    const port = fake.port()
+    const conn: RedisPort = {
+      get: (key) => enqueue('get', [key], () => port.get(key)) as Promise<Buffer | null>,
+      set: (key, value, ttlMs) =>
+        enqueue('set', [key, value, ttlMs], () => port.set(key, value, ttlMs)),
+      unlink: (keys) => enqueue('unlink', [...keys], () => port.unlink(keys)),
+      run: (script, keys, args) =>
+        enqueue(script.name, [...keys, ...args], () => port.run(script, keys, args)),
     }
 
     const memory = createLruMemory({ maxEntries: 10 })
@@ -234,7 +220,7 @@ async function runOnce(
 
     const proc = { name, memory, entries, queue, constraints: { k1: 0, k2: 0 } } as Proc
     proc.internals = createClientInternals({
-      redis: conn as SwrRedis,
+      redis: conn,
       keys: redisKeys,
       memory,
       options: resolveClientOptions({

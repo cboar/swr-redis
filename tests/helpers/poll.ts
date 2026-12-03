@@ -14,10 +14,10 @@ export function interceptPoll(
     lastHeaderByte: number,
   ) => Promise<PollReply>,
 ) {
-  const poll: Poll = redis.swrWaitSnapshotBuffer.bind(redis)
-  redis.swrWaitSnapshotBuffer = (...args) => intercept(poll, ...args)
+  const poll: Poll = redis.swrWaitSnapshot.bind(redis)
+  redis.swrWaitSnapshot = (...args) => intercept(poll, ...args)
   return () => {
-    redis.swrWaitSnapshotBuffer = poll
+    redis.swrWaitSnapshot = poll
   }
 }
 
