@@ -52,9 +52,12 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      - name: Start Redis Cluster
+        run: bash scripts/start-redis-cluster.sh redis-cluster 17000
       - name: Run Redis integration tests
         env:
           REQUIRE_REDIS: '1'
           REDIS_HOST: 127.0.0.1
           REDIS_PORT: '6379'
+          REDIS_CLUSTER_PORT: '17000'
         run: npm run test:integration
