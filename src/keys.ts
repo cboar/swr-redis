@@ -1,12 +1,13 @@
 import { SwrValidationError } from './errors.ts'
 
-// The hash tag keeps a key's data and lock in one Cluster slot. Its leading `:` keeps the tag
-// non-empty when the key starts with `}`, and the base64url prefix has no braces.
+// The hash tag opens before the non-empty namespace and the type letter follows it, so data and
+// lock hash the same text and share a Cluster slot even when the key contains braces.
 export function createRedisKeys(prefix: string) {
-  const ns = Buffer.from(prefix).toString('base64url')
+  // `|` ends the namespace and `}` would end the tag. Escaping `%` too keeps distinct prefixes distinct.
+  const ns = prefix.replace(/[%|}]/g, encodeURIComponent)
   return {
-    data: (key: string) => `SWR2:D:${ns}:{:${key}}`,
-    lock: (key: string) => `SWR2:L:${ns}:{:${key}}`,
+    data: (key: string) => `SWR2:{${ns}|${key}}:D`,
+    lock: (key: string) => `SWR2:{${ns}|${key}}:L`,
   }
 }
 

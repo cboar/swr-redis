@@ -130,6 +130,14 @@ key prefix (currently `SWR2`).
 Making it per-cache would let an `'original'` write expose un-decoded values to
 a cache expecting `'decoded'`.
 
+## Redis keys
+
+The type letter goes after the hash tag (`SWR2:{<ns>|<key>}:D`) so data and lock
+hash the same text for any key, including keys with braces, which stay
+unescaped. The namespace percent-escapes only `%`, `|` and `}` in `prefix`, so
+the first `|` always ends it and it can't close the tag. A `:` separator would
+have needed escaping in the common `app:env` prefix.
+
 ## Redis clients
 
 The ioredis adapter runs scripts through `defineCommand` instead of sending
@@ -137,3 +145,8 @@ The ioredis adapter runs scripts through `defineCommand` instead of sending
 `evalshaBuffer` is missing from the ioredis typings, and ioredis 5.3 Cluster
 autopipelining groups commands by their first argument, which for `EVALSHA` is
 the SHA rather than a key.
+
+The node-redis adapter prepends the client `keyPrefix` itself because raw
+`sendCommand` skips it, matching what ioredis does for its own `keyPrefix`. It
+reads the internal `_keyPrefix` getter, so an integration test pins the physical
+key against a rename or upstream prefixing of raw commands.

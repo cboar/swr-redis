@@ -65,7 +65,13 @@ export async function connectNodeRedis(
 ) {
   // The factories take the same options but come from separate @redis/client copies.
   const create = createClients[version] as typeof createClient
-  const client = create({ ...(RESP && { RESP }), socket: { host, port, reconnectStrategy: false } })
+  // redis 6.0 has no keyPrefix option, so the adapter below emulates it there.
+  const native = version !== 'minimum'
+  const client = create({
+    ...(RESP && { RESP }),
+    ...(native && keyPrefix && { keyPrefix }),
+    socket: { host, port, reconnectStrategy: false },
+  })
   client.on('error', () => {})
   const send = <T = unknown>(args: Args) => client.sendCommand<T>(args)
   t.after(async () => {
@@ -86,11 +92,13 @@ export async function connectNodeRedis(
     return undefined
   }
 
-  // Emulates ioredis keyPrefix below the adapter, so suites isolate keys the same way on both clients.
+  // Raw sendCommand never applies keyPrefix, so these helpers and the emulation add it themselves.
   const key = (name: string) => keyPrefix + name
   return {
     client,
+    _keyPrefix: client._keyPrefix,
     sendCommand(args: Args, options?: SendOptions) {
+      if (native) return client.sendCommand(args, options)
       const script = args[0] === 'EVAL' || args[0] === 'EVALSHA'
       const first = script ? 3 : 1
       const end = script ? first + Number(args[2]) : args[0] === 'SET' ? 2 : args.length

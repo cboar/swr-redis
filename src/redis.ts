@@ -14,6 +14,7 @@ type NodeRedisArgs = readonly (string | Buffer)[]
 export type NodeRedisOptions = { typeMapping?: { 36: BufferConstructor } }
 
 interface NodeRedisStandalone {
+  readonly _keyPrefix?: string | Buffer | undefined
   readonly getBuffer?: undefined
   readonly getMasterNode?: undefined
   readonly getSlotMaster?: undefined
@@ -21,6 +22,7 @@ interface NodeRedisStandalone {
 }
 
 interface NodeRedisSentinel {
+  readonly _keyPrefix?: string | Buffer | undefined
   readonly getBuffer?: undefined
   readonly getSlotMaster?: undefined
   getMasterNode(): unknown
@@ -32,6 +34,7 @@ interface NodeRedisSentinel {
 }
 
 interface NodeRedisCluster {
+  readonly _keyPrefix?: string | Buffer | undefined
   readonly getBuffer?: undefined
   readonly getMasterNode?: undefined
   getSlotMaster(slot: number): unknown
@@ -97,33 +100,57 @@ export function toRedisPort(redis: SwrIoredisClient | SwrNodeRedisClient): Redis
   }
   // Sentinel and Cluster get `isReadonly: false`, which routes every command to a primary so
   // reads and lock checks never see replica lag.
+  const keyPrefix = redis._keyPrefix
   if (typeof redis.getMasterNode === 'function') {
-    return nodeRedisPort((_key, args, options) => redis.sendCommand(false, args, options))
+    return nodeRedisPort(keyPrefix, (_key, args, options) =>
+      redis.sendCommand(false, args, options),
+    )
   }
   if (typeof redis.getSlotMaster === 'function') {
-    return nodeRedisPort((key, args, options) => redis.sendCommand(key, false, args, options))
+    return nodeRedisPort(keyPrefix, (key, args, options) =>
+      redis.sendCommand(key, false, args, options),
+    )
   }
-  return nodeRedisPort((_key, args, options) => redis.sendCommand(args, options))
+  return nodeRedisPort(keyPrefix, (_key, args, options) => redis.sendCommand(args, options))
 }
 
 const BUFFER_REPLIES = { typeMapping: { 36: Buffer } }
 
-// Cluster routes by `key`. Standalone and Sentinel ignore it.
+// Cluster routes by `key`. Standalone and Sentinel ignore it. Raw `sendCommand` skips the client's
+// `keyPrefix`, so keys get it here from the internal `_keyPrefix` getter.
 function nodeRedisPort(
-  send: (key: string, args: NodeRedisArgs, options?: NodeRedisOptions) => Promise<unknown>,
+  keyPrefix: string | Buffer | undefined,
+  send: (key: string | Buffer, args: NodeRedisArgs, options?: NodeRedisOptions) => Promise<unknown>,
 ): RedisPort {
+  const prefix = keyPrefix?.length ? keyPrefix : undefined
+  const physical = (key: string) =>
+    prefix === undefined
+      ? key
+      : typeof prefix === 'string'
+        ? prefix + key
+        : Buffer.concat([prefix, Buffer.from(key)])
   return {
-    get: (key) => send(key, ['GET', key], BUFFER_REPLIES) as Promise<Buffer | null>,
-    set: (key, value, ttlMs) => send(key, ['SET', key, value, 'PX', String(ttlMs)]),
-    unlink: (keys) => send(keys[0], ['UNLINK', ...keys]),
+    get(key) {
+      const name = physical(key)
+      return send(name, ['GET', name], BUFFER_REPLIES) as Promise<Buffer | null>
+    },
+    set(key, value, ttlMs) {
+      const name = physical(key)
+      return send(name, ['SET', name, value, 'PX', String(ttlMs)])
+    },
+    unlink(keys) {
+      const names = keys.map(physical)
+      return send(names[0], ['UNLINK', ...names])
+    },
     async run({ lua, sha }, keys, args) {
-      const scriptArgs = [String(keys.length), ...keys, ...args]
+      const names = keys.map(physical)
+      const scriptArgs = [String(keys.length), ...names, ...args]
       try {
-        return await send(keys[0], ['EVALSHA', sha, ...scriptArgs], BUFFER_REPLIES)
+        return await send(names[0], ['EVALSHA', sha, ...scriptArgs], BUFFER_REPLIES)
       } catch (err) {
         // A script flush or failover drops the script cache.
         if (!(err instanceof Error && err.message.startsWith('NOSCRIPT'))) throw err
-        return send(keys[0], ['EVAL', lua, ...scriptArgs], BUFFER_REPLIES)
+        return send(names[0], ['EVAL', lua, ...scriptArgs], BUFFER_REPLIES)
       }
     },
   }

@@ -3,31 +3,32 @@ import assert from 'node:assert/strict'
 import { Cluster } from 'ioredis'
 import { createCluster } from 'redis'
 import { SwrNoCache, SwrWriteBatch, type SwrEvent } from '../../src/index.ts'
+import { createRedisKeys } from '../../src/keys.ts'
 import { createTestClient } from '../helpers/client.ts'
 import { uniquePrefix } from '../helpers/redis.ts'
 
 const host = process.env.REDIS_HOST || '127.0.0.1'
 const port = Number(process.env.REDIS_CLUSTER_PORT)
 
+async function connectIoredis(t: TestContext, keyPrefix?: string) {
+  const cluster = new Cluster([{ host, port }], {
+    lazyConnect: true,
+    enableAutoPipelining: true,
+    clusterRetryStrategy: () => null,
+    ...(keyPrefix && { keyPrefix }),
+  })
+  cluster.on('error', () => {})
+  t.after(() => cluster.disconnect())
+  await cluster.connect()
+  return cluster
+}
+
 const clusters = [
-  [
-    'ioredis',
-    async (t: TestContext) => {
-      const cluster = new Cluster([{ host, port }], {
-        lazyConnect: true,
-        enableAutoPipelining: true,
-        clusterRetryStrategy: () => null,
-      })
-      cluster.on('error', () => {})
-      t.after(() => cluster.disconnect())
-      await cluster.connect()
-      return cluster
-    },
-  ],
+  ['ioredis', connectIoredis],
   [
     'node-redis',
-    async (t: TestContext) => {
-      const cluster = createCluster({ rootNodes: [{ socket: { host, port } }] })
+    async (t: TestContext, keyPrefix: string) => {
+      const cluster = createCluster({ rootNodes: [{ socket: { host, port } }], keyPrefix })
       cluster.on('error', () => {})
       t.after(() => cluster.destroy())
       await cluster.connect()
@@ -41,10 +42,14 @@ for (const [label, connect] of clusters) {
     `Integration (${label} Cluster): scripts and multi-key writes route by slot`,
     { skip: !port && 'set REDIS_CLUSTER_PORT to run Cluster coverage', timeout: 5000 },
     async (t) => {
-      const redis = await connect(t)
+      const keyPrefix = uniquePrefix('cluster-client')
+      const redis = await connect(t, keyPrefix)
+      const observer = await connectIoredis(t)
       const prefix = uniquePrefix('cluster')
-      const ids = ['a', 'b', 'c', 'd', 'e', 'f']
-      const key = (id: string) => `item:${id}`
+      const { data: dataKey } = createRedisKeys(prefix)
+      // A leading `}` would leave an empty hash tag if the tag started at the key.
+      const ids = ['}a', '{b}', 'c', 'd', 'e', 'f']
+      const key = (id: string) => id
       const fetched: string[] = []
       const errors: string[] = []
       const waiting = Promise.withResolvers<void>()
@@ -78,6 +83,11 @@ for (const [label, connect] of clusters) {
         await Promise.all(ids.map((id) => cache.get(id))),
         ids.map((id) => `batch-${id}`),
       )
+      // The client keyPrefix applies exactly once on every node.
+      for (const id of ids) {
+        assert.equal(await observer.exists(keyPrefix + dataKey(id)), 1)
+        assert.equal(await observer.exists(dataKey(id)), 0)
+      }
       assert.equal(await cache.get('skip'), 'skipped')
 
       // A second client holds the lock until this one is waiting on it.
