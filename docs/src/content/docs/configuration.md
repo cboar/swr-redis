@@ -159,3 +159,10 @@ const largePayloadSwr = createSwrClient({
 
 Each client keeps its own memory cache and `drain()` tracks only that client's
 background refreshes. Close both connections on shutdown.
+
+### Redis Cluster
+
+With ioredis `enableAutoPipelining`, a slot migration can cause a short burst of
+Redis errors. Avoid `{` in an ioredis `keyPrefix`: it replaces the hash tag that
+keeps each key's data and lock in one slot. Keep `scaleReads` at its default
+`'master'`, since replica reads can put stale values into memory.

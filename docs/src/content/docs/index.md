@@ -32,8 +32,7 @@ The example below uses `msgpackrCodec()`, which needs the optional peer
 
 The package is ESM-only, requires Node.js 24 or newer, and supports `redis`
 (node-redis: call `client.connect()` first) or `ioredis`.
-Standalone Redis and Redis Sentinel are supported. Redis Cluster is not
-supported.
+Standalone Redis, Redis Sentinel, and Redis Cluster are supported.
 
 ## Create a client
 
@@ -190,7 +189,7 @@ await swr.invalidateKeys([userCache.key('u_123'), userCache.key('u_456')])
 - [Configuration](/swr-redis/configuration/): option defaults, dynamic
   TTLs, in-memory caching, and timeouts.
 - [Fetch results](/swr-redis/fetch-results/): skip caching a result or
-  write related keys together.
+  write related keys from the same fetch.
 - [Pagination](/swr-redis/pagination/): cache offset-paginated queries
   and prefetch following pages.
 - [Consistency and failures](/swr-redis/consistency/): stale handling,

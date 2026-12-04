@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { SwrNoCache, SwrValidationError } from '../src/index.ts'
+import { SwrNoCache, SwrValidationError, type SwrEvent } from '../src/index.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import { COOLDOWN_MARKER } from '../src/lock.ts'
 import { DEFAULTS } from '../src/options.ts'
@@ -376,4 +376,39 @@ test('getWithMeta omits timing for uncached SwrNoCache and reports fallback fetc
     fetch: async () => new SwrNoCache('direct-nc'),
   })
   assert.deepEqual(await noCacheFallback.getWithMeta(), { value: 'direct-nc', source: 'direct' })
+})
+
+test('invalidateKeys: sends one UNLINK per key and reports only the failed key after all settle', async () => {
+  const redis = createFakeRedis()
+  const events: SwrEvent[] = []
+  const swr = createTestClient({ redis, onEvent: (event) => events.push(event) })
+  for (const key of ['a', 'b', 'c']) await redis.set(toDataKey(key), Buffer.from(key))
+  const failure = new Error('UNLINK failed')
+  const sent: string[][] = []
+  const unlink = redis.unlink.bind(redis)
+  redis.unlink = async (...keys) => {
+    const names = keys.flat()
+    sent.push(names)
+    if (names[0] === toDataKey('b')) throw failure
+    return unlink(names)
+  }
+
+  await swr.invalidateKeys(['a', 'b', 'c'])
+  assert.deepEqual(
+    sent,
+    ['a', 'b', 'c'].map((key) => [toDataKey(key), toLockKey(key)]),
+  )
+  assert.equal(await redis.getBuffer(toDataKey('a')), null)
+  assert.ok(await redis.getBuffer(toDataKey('b')))
+  assert.equal(await redis.getBuffer(toDataKey('c')), null)
+  assert.deepEqual(events, [
+    {
+      type: 'error',
+      reason: 'redis_error_fallback',
+      severity: 'warn',
+      key: 'b',
+      keys: ['b'],
+      err: failure,
+    },
+  ])
 })

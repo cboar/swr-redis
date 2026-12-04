@@ -20,7 +20,7 @@ import { msgpackrCodec } from 'swr-redis/codecs/msgpackr'
 import { v8Codec } from 'swr-redis/codecs/v8'
 import { BSON } from 'bson'
 import { createSwrPaginatedCache, type SwrPaginatedPage } from 'swr-redis/pagination'
-import { Redis } from 'ioredis'
+import { Cluster, Redis } from 'ioredis'
 
 const redis = new Redis({ lazyConnect: true })
 const runtime: SwrRuntime = 'serverless'
@@ -40,6 +40,7 @@ const swr = createSwrClient({
     void event.type
   },
 })
+createSwrClient({ redis: new Cluster([], { lazyConnect: true }), codec })
 const settings = swr.cache({
   name: 'settings',
   key: 'settings:v1',

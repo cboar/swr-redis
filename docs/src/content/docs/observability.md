@@ -112,7 +112,7 @@ and the cache `name` as `cache` when set.
 | `reason` | `severity` | Extra fields | Meaning |
 | --- | --- | --- | --- |
 | `redis_error` | `'error'` | `keys`, `err` | Redis error under `'protect-source'` that rejects the request. |
-| `redis_error_fallback` | `'warn'` | `keys`, `err` | Redis error handled without rejecting: direct fetch or mutation failure under `'availability'`, or a post-fetch commit error under either strategy. |
+| `redis_error_fallback` | `'warn'` | `keys`, `err` | Redis error handled without rejecting: direct fetch or mutation failure under `'availability'`, or a post-fetch write error (including a `SwrWriteBatch` secondary) under either strategy. |
 | `fetch_cold_failure` | `'error'` | `err` | `fetch` failed without a usable stale value remaining. |
 | `fatal` | `'error'` | `err` | `fetch` threw a fatal error during a stale refresh. |
 | `stale_fallback` | `'warn'` | `stage`, `err` | A stale value was returned after a Redis error (`'redis'`), cache read error (`'read'`), or non-fatal fetch error (`'refresh'`). |
@@ -122,5 +122,4 @@ and the cache `name` as `cache` when set.
 | `lock_release_failure` | `'warn'` | `err` | Releasing the lock or writing the cooldown marker failed. |
 | `unreadable_entry` | `'warn'` | | A cached entry used an unknown format and was treated as a miss. |
 
-On Redis error events, `keys` lists every affected key, including secondary keys
-of a failed `SwrWriteBatch`.
+On Redis error events, `keys` lists every affected key.

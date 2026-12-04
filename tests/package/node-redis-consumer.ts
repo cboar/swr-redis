@@ -7,7 +7,6 @@ const swr = createSwrClient({ redis: createClient(), codec })
 createSwrClient({ redis: createClient({ RESP: 3 }), codec })
 createSwrClient({ redis: createClient().withTypeMapping({ [RESP_TYPES.MAP]: Map }), codec })
 createSwrClient({ redis: createSentinel({ name: 'primary', sentinelRootNodes: [] }), codec })
-// @ts-expect-error Published declarations reject node-redis cluster clients.
 createSwrClient({ redis: createCluster({ rootNodes: [] }), codec })
 
 const res: Promise<{ ok: boolean }> = swr

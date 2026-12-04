@@ -3,7 +3,7 @@ import { createEventEmitter, reportRedisError, type Emit } from './events.ts'
 import { createRedisKeys, requireNonEmpty, type RedisKeys } from './keys.ts'
 import { disabledMemory, LruMemory, type MemoryStore } from './memory.ts'
 import { resolveClientOptions, type ResolvedClientOptions } from './options.ts'
-import { toSwrRedis, type SwrRedis } from './redis.ts'
+import { toRedisPort, type RedisPort } from './redis.ts'
 import type {
   SwrCache,
   SwrCacheOptions,
@@ -15,11 +15,11 @@ import type {
 
 export function createSwrClient(options: SwrClientOptions): SwrClient {
   const { redis, ...rest } = options
-  return createSwrClientFrom(toSwrRedis(redis), rest)
+  return createSwrClientFrom(toRedisPort(redis), rest)
 }
 
 export function createSwrClientFrom(
-  redis: SwrRedis,
+  redis: RedisPort,
   options: Omit<SwrClientOptions, 'redis'>,
 ): SwrClient {
   const { onEvent, waitUntil, ...config } = options
@@ -59,7 +59,7 @@ export function createSwrClientFrom(
 }
 
 interface ClientInternalsInit {
-  readonly redis: SwrRedis
+  readonly redis: RedisPort
   readonly keys: RedisKeys
   readonly memory: MemoryStore
   readonly options: ResolvedClientOptions
@@ -94,16 +94,25 @@ export function createClientInternals(init: ClientInternalsInit): ClientInternal
     },
 
     async invalidate(keys, strategy, emit = init.emit) {
-      const pending = memory.beginWrite(keys.map((key) => ({ key })))
-      try {
-        await redis.unlink(keys.flatMap((k) => [redisKeys.data(k), redisKeys.lock(k)]))
-      } catch (err) {
-        memory.settle(pending, 'evict')
-        const redisError = reportRedisError(keys, err, strategy, emit)
-        if (redisError) throw redisError
-        return
-      }
-      memory.settle(pending, 'evict')
+      // One UNLINK per key, since Cluster rejects keys from different slots in one command.
+      const results = await Promise.allSettled(
+        keys.map(async (key) => {
+          const pending = memory.beginWrite({ key })
+          try {
+            await redis.unlink([redisKeys.data(key), redisKeys.lock(key)])
+          } finally {
+            memory.settle(pending, 'evict')
+          }
+        }),
+      )
+      const failed = results.flatMap((result, i) =>
+        result.status === 'rejected' ? [{ key: keys[i]!, err: result.reason }] : [],
+      )
+      const [first, ...rest] = failed
+      if (!first) return
+      const failedKeys = [first.key, ...rest.map((f) => f.key)] as const
+      const redisError = reportRedisError(failedKeys, first.err, strategy, emit)
+      if (redisError) throw redisError
     },
   }
 }

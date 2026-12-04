@@ -24,17 +24,18 @@ out the departure explicitly and explain why.
 Timers bound waiting, not CPU work. Because they fire only when the event loop is
 free, a fetch, codec, or callback that blocks the loop can overrun `fetchTimeout`,
 `staleWait`, or the waiting limit and still have its result accepted. Don't add
-elapsed-time re-checks or millisecond-precision guards for slow synchronous work;
-only the caller can fix it. Schedules must still never land exactly on an expiry
-(for example, lock renewal runs every 40% of `lockTtl`).
+elapsed-time re-checks or millisecond-precision guards for slow synchronous
+work, since only the caller can fix it. Schedules must still never land exactly
+on an expiry (for example, lock renewal runs every 40% of `lockTtl`).
 
 ## Redis locks guard commits
 
 Generating the lock token before the first Redis call lets a retry restore the
 lock after a lost reply and lets cleanup release it even when acquisition was
-never acknowledged. Renewals extend by the full `lockTtl` without capping at
-`fetchTimeout`, so the lock is still held when a timed-out fetch swaps it for
-the cooldown marker.
+never acknowledged. Releases are never awaited: a late one is harmless and a lost
+one only delays other callers by up to `lockTtl`, like a crashed fetcher.
+Renewals extend by the full `lockTtl` without capping at `fetchTimeout`, so the
+lock is still held when a timed-out fetch swaps it for the cooldown marker.
 
 Swapping the lock to a cooldown marker after a failed or timed-out shared fetch
 limits a failing source to roughly one attempt per key per `failureCooldown`
@@ -42,21 +43,27 @@ across all processes. The swap checks ownership, so a racing `set` or
 `invalidate`, which clears the lock, wins without leaving a cooldown behind.
 
 `set` and `invalidate` clear the lock so a fetch already in flight cannot commit
-older data over them. Batch writes guard only the primary key's lock, so
-concurrent writers can race on secondary keys. Redis also does not roll back
-earlier commands if a later write in the commit script fails.
+older data over them.
+
+Each command and script touches only one logical key's data and lock, which
+share a hash tag, so all of them run on Redis Cluster. This departs from
+committing a whole batch in one script, which Cluster rejects for keys in
+different slots. Batch secondaries are plain `SET`s written only after the
+primary commits, so a writer that lost the lock writes none of them. The caller
+waits for them so a follow-up `get` of a prefetched page hits.
 
 ## Lock winners skip a second read
 
 Waiters read the entry header and the lock together in one script to get a
 consistent snapshot, and only that reply decides anything about the lock. An
-acceptable header is followed by a plain `GET` for the value; if that returns
+acceptable header is followed by a plain `GET` for the value. If that returns
 nothing usable, the waiter polls again. Reading the value inside the script
-would copy a large value several times. After acquiring the lock, the winner goes straight to the source to
-save a Redis round trip on each refresh. A write between the read and acquisition
-can therefore trigger a redundant fetch and be overwritten. The same gap lets a
-caller repopulate a key after invalidation. A lagging source can make that
-repopulated value out of date for its entire fresh and stale lifetime.
+would copy a large value several times. After acquiring the lock, the winner
+goes straight to the source to save a Redis round trip on each refresh. A write
+between the read and acquisition can therefore trigger a redundant fetch and be
+overwritten. The same gap lets a caller repopulate a key after invalidation. A
+lagging source can make that repopulated value out of date for its entire fresh
+and stale lifetime.
 
 ## Callers attach to a shared refresh
 
@@ -68,11 +75,11 @@ results are discarded.
 The refresh reports its own failure once, based on whether usable stale data
 remains when it settles, so telemetry does not depend on whether a caller is
 still attached. Hitting the waiting limit (`fetchTimeout`) never triggers a
-direct fetch; `failureStrategy` applies to Redis failures only.
+direct fetch. `failureStrategy` applies to Redis failures only.
 
 ## Cancellation is checked between steps
 
-There is no caller deadline option; callers pass `AbortSignal.timeout`. The
+There is no caller deadline option. Callers pass `AbortSignal.timeout`. The
 signal is checked between Redis commands rather than raced against them, so no
 reply arrives after the caller has left and no late lock grant needs cleanup.
 An abort may wait for the current reply. The client's command or socket timeout
@@ -85,7 +92,7 @@ unusable entries before decoding the payload and honor the writer's deadlines
 even when processes are configured with different TTLs. Deadlines use wall-clock
 time, so clock skew between writers and readers affects how long entries appear
 fresh or usable. Redis expiry uses a relative `PX`, not `PEXPIREAT`, so a
-lagging writer clock can't cut the stale window short; readers still check the
+lagging writer clock can't cut the stale window short. Readers still check the
 header.
 
 ## Fallbacks avoid uncoordinated source load and writes
@@ -98,13 +105,13 @@ fetch storm.
 
 Direct fallback fetches under `availability` skip all cache writes because they
 hold no lock. Because nothing is cached, the last attached caller to leave
-aborts the shared direct fetch—nobody else can use its result.
+aborts the shared direct fetch, since nobody else can use its result.
 
 ## Memory cache consistency
 
 The optional per-client LRU serves fresh entries only, leaving stale handling
 to Redis coordination. Once a local write settles, a memory hit on that client
-never returns a value older than that write in Redis execution order; other
+never returns a value older than that write in Redis execution order. Other
 clients can still serve their own fresh copies until expiry or eviction.
 
 To preserve that guarantee, concurrent or uncertain local writes evict the
@@ -125,6 +132,8 @@ a cache expecting `'decoded'`.
 
 ## Redis clients
 
-The ioredis adapter keeps named methods and `defineCommand` instead of sharing a
-raw `callBuffer`/`sendCommand` path with node-redis: ioredis `callBuffer` breaks
-under `enableAutoPipelining` (sending the key as the command name).
+The ioredis adapter runs scripts through `defineCommand` instead of sending
+`EVALSHA` itself. `callBuffer` breaks under `enableAutoPipelining`,
+`evalshaBuffer` is missing from the ioredis typings, and ioredis 5.3 Cluster
+autopipelining groups commands by their first argument, which for `EVALSHA` is
+the SHA rather than a key.

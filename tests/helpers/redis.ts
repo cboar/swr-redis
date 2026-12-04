@@ -93,7 +93,7 @@ export async function connectNodeRedis(
     sendCommand(args: Args, options?: SendOptions) {
       const script = args[0] === 'EVAL' || args[0] === 'EVALSHA'
       const first = script ? 3 : 1
-      const end = script ? first + Number(args[2]) : args.length
+      const end = script ? first + Number(args[2]) : args[0] === 'SET' ? 2 : args.length
       return client.sendCommand(
         args.map((arg, i) => (i >= first && i < end ? key(String(arg)) : arg)),
         options,

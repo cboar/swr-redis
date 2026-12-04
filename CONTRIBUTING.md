@@ -11,8 +11,8 @@ npm test                         # Unit tests against FakeRedis
 npm run typecheck                # Typecheck, including the public API type tests
 npm run build                    # ESM JavaScript and declarations in dist/
 npm run test:package             # Pack the tarball, install it in a temp dir, check exports and types
-npm run test:integration         # Real Redis at REDIS_HOST and REDIS_PORT
-npm run test:integration:docker  # Real Redis in a temporary redis:alpine container
+npm run test:integration         # Real Redis at REDIS_HOST and REDIS_PORT (Cluster at REDIS_CLUSTER_PORT)
+npm run test:integration:docker  # Real Redis and Redis Cluster in temporary redis:alpine containers
 ```
 
 Read [DECISIONS.md](DECISIONS.md) before changing the envelope format, the lock

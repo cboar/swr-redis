@@ -10,7 +10,7 @@ export class SwrNoCache<T> {
   }
 }
 
-/** Return from `fetch` to override write options or commit secondary keys with `primary` under the same lock. */
+/** Return from `fetch` to override write options or write secondary keys after `primary` commits. */
 export class SwrWriteBatch<T> {
   declare private readonly _brand: void
   readonly primary: T

@@ -1,13 +1,13 @@
 ---
 title: Fetch results and batch writes
-description: Read fetch metadata, skip caching individual results with SwrNoCache, and write related keys in one Redis commit with SwrWriteBatch.
+description: Read fetch metadata, skip caching individual results with SwrNoCache, and write related keys with SwrWriteBatch.
 ---
 
 A cache's `fetch(context, meta)` returns the value to cache. It can also return
 `new SwrNoCache(value)` to skip caching that result, or
 `new SwrWriteBatch({ primary, ttl?, stale?, secondary? })` to override write
-lifetimes and write related keys together. Examples build on `swr` from
-[getting started](/swr-redis/).
+lifetimes and write related keys from the same fetch. Examples build on `swr`
+from [getting started](/swr-redis/).
 
 ## Fetch metadata
 
@@ -105,16 +105,15 @@ const userGraphCache = swr.cache({
 
 ## Commit behavior
 
-All entries are encoded first and written in one Redis script under the primary
-key's lock:
+All entries are encoded first. `primary` is committed under its key's lock, and
+only then are the secondary entries written, in parallel:
 
+- **Not atomic.** A reader may briefly see `primary` without its secondary
+  entries. If the commit fails or the lock was lost, no secondary is written.
 - **Only the primary key is locked.** Secondary keys are not locked, so
   concurrent writes to a secondary key apply in the order Redis executes them.
-- **No Redis rollback.** If a later `SET` fails mid-script (for example when
-  Redis runs out of memory), Redis does not roll back earlier entries written in
-  the same batch.
 
-Post-fetch commit errors follow the normal
+Post-fetch write errors follow the normal
 [after-fetch behavior](/swr-redis/consistency/#failure-strategies): the
-caller still receives `primary`, and a `redis_error_fallback` event lists every
-key in the batch.
+caller still receives `primary`, and a `redis_error_fallback` event names the
+key that failed. A failed secondary leaves `primary` cached.

@@ -46,7 +46,7 @@ export interface SwrPaginatedCacheOptions<TItem = unknown, Context = void> exten
   pageIndex: (context: Context) => number
   /** Page size, or a pure function returning it. */
   pageSize: number | ((context: Context) => number)
-  /** Additional following pages to fetch and cache in the same write. Default: `0`. */
+  /** Additional following pages to fetch and cache with the requested page. Default: `0`. */
   prefetchPages?: number
   /** Resolved once for the requested page and shared by prefetched pages. */
   ttl?: SwrTtlOption<NoInfer<SwrPaginatedPage<TItem>>, NoInfer<Context>>

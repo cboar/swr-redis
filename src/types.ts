@@ -122,7 +122,10 @@ export interface SwrSharedOptions {
 }
 
 export interface SwrClientOptions extends SwrSharedOptions {
-  /** ioredis client, or node-redis client with `connect()` called. Redis Cluster is not supported. */
+  /**
+   * ioredis client, or node-redis client with `connect()` called. Standalone, Sentinel, or Cluster.
+   * An ioredis Cluster should keep the default `scaleReads: 'master'`, since replica reads can lag.
+   */
   redis: SwrIoredisClient | SwrNodeRedisClient
   /** Namespace prefix isolating every Redis key written by this client. Default: `'default'`. */
   prefix?: string
@@ -176,7 +179,7 @@ export interface SwrFetchMeta<Context = void> {
 }
 
 /**
- * A secondary entry written alongside the primary entry in one Redis commit.
+ * A secondary entry written after the primary entry commits.
  * Targets any logical key; pairing between `value` and `codec` is not type-checked.
  */
 export interface SwrCacheWrite {
@@ -196,7 +199,7 @@ export interface SwrWriteBatchInput<T> {
   ttl?: number
   /** Stale window in seconds after `ttl`. Overrides the cache `stale`. */
   stale?: number
-  /** Additional entries committed with `primary` under the primary key's lock. */
+  /** Additional entries written, unlocked and in parallel, after `primary` commits. */
   secondary?: readonly SwrCacheWrite[]
 }
 

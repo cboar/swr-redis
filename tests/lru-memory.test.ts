@@ -10,7 +10,7 @@ const envelope = <T>(value: T): Envelope<T> => ({
 })
 
 function write(memory: LruMemory, key: string, stored: Envelope<unknown>): void {
-  memory.settle(memory.beginWrite([{ key, envelope: stored }]), 'populate')
+  memory.settle(memory.beginWrite({ key, envelope: stored }), 'populate')
 }
 
 function populate(memory: LruMemory, key: string, stored: Envelope<unknown>, now = 1000) {
@@ -65,10 +65,10 @@ test('LruMemory settle: an uncontested write populates, an evicting write remove
   const memory = createLruMemory()
   write(memory, 'key', envelope('written'))
   assert.equal(memory.get('key', 1000)?.value, 'written')
-  memory.settle(memory.beginWrite([{ key: 'key', envelope: envelope('unknown') }]), 'evict')
+  memory.settle(memory.beginWrite({ key: 'key', envelope: envelope('unknown') }), 'evict')
   assert.equal(memory.get('key', 1000), undefined)
   write(memory, 'key', envelope('again'))
-  memory.settle(memory.beginWrite([{ key: 'key' }]), 'populate')
+  memory.settle(memory.beginWrite({ key: 'key' }), 'populate')
   assert.equal(memory.get('key', 1000), undefined)
   assert.equal(memory.versionCount, 0)
 })
@@ -76,8 +76,8 @@ test('LruMemory settle: an uncontested write populates, an evicting write remove
 test('LruMemory settle: of two overlapping writes, the first to settle populates and the second evicts', () => {
   const memory = createLruMemory()
   write(memory, 'key', envelope('old'))
-  const first = memory.beginWrite([{ key: 'key', envelope: envelope('first') }])
-  const second = memory.beginWrite([{ key: 'key', envelope: envelope('second') }])
+  const first = memory.beginWrite({ key: 'key', envelope: envelope('first') })
+  const second = memory.beginWrite({ key: 'key', envelope: envelope('second') })
   memory.settle(second, 'populate')
   assert.equal(memory.get('key', 1000)?.value, 'second')
   memory.settle(first, 'populate')
@@ -88,7 +88,7 @@ test('LruMemory settle: of two overlapping writes, the first to settle populates
 test('LruMemory settle: a read begun before a settled write cannot populate; a later read can', () => {
   const memory = createLruMemory()
   const older = memory.beginRead('key')
-  memory.settle(memory.beginWrite([{ key: 'key' }]), 'evict')
+  memory.settle(memory.beginWrite({ key: 'key' }), 'evict')
   memory.populate(older, envelope('old-read'), 1000)
   assert.equal(memory.get('key', 1000), undefined)
   const newer = memory.beginRead('key')

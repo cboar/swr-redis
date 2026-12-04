@@ -18,7 +18,14 @@ import {
   type Emit,
 } from './events.ts'
 import { requireNonEmpty } from './keys.ts'
-import { isCooldownMarker, RedisLock, type AcquireOutcome, type RedisWriteEntry } from './lock.ts'
+import {
+  isCooldownMarker,
+  RedisLock,
+  setAndClearLock,
+  waitSnapshot,
+  type AcquireOutcome,
+  type RedisWriteEntry,
+} from './lock.ts'
 import type { MemoryWrite, ReadGuard } from './memory.ts'
 import {
   requireNonNegative,
@@ -30,7 +37,6 @@ import {
 } from './options.ts'
 import { awaitWithin, pollDelayMs, sleep, startBoundedFetch, type FetchFailure } from './timing.ts'
 import type {
-  SwrNonEmptyKeys,
   SwrCache,
   SwrCacheOptions,
   SwrCacheWrite,
@@ -82,8 +88,8 @@ type PreparedCommit<T> =
   | { kind: 'no-cache'; value: T }
   | {
       kind: 'write'
-      value: T
-      entries: readonly [PreparedWrite, ...PreparedWrite[]]
+      primary: PreparedWrite<T>
+      secondary: readonly PreparedWrite[]
       durationMs: number
     }
 
@@ -173,7 +179,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     const read = await this.guardedRead(req, async (guard) => {
       let buf: Buffer | null
       try {
-        buf = await redis.getBuffer(req.dataKey)
+        buf = await redis.get(req.dataKey)
       } catch (err) {
         req.signal?.throwIfAborted()
         return { redisError: err }
@@ -200,9 +206,9 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       this.options.memoryEnabled,
     )
 
-    const pending = memory.beginWrite([write])
+    const pending = memory.beginWrite(write)
     try {
-      await redis.swrSetAndClearLock(write.dataKey, keys.lock(key), write.buffer, write.ttlMs)
+      await setAndClearLock(redis, keys.lock(key), write)
     } catch (err) {
       memory.settle(pending, 'evict')
       const redisError = this.reportRedisError(key, err)
@@ -268,16 +274,12 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       outcome = await lock.acquire(this.options.lockTtlMs)
     } catch (err) {
       // Redis may have granted the lock before the reply was lost.
-      const release = this.safeRelease(req, lock)
-      if (signal?.aborted) {
-        await release
-        throw signal.reason
-      }
-      this.client.track(release, req.waitUntil)
+      this.releaseInBackground(req, lock)
+      signal?.throwIfAborted()
       return { status: 'redis_error', err }
     }
     if (signal?.aborted) {
-      if (outcome === 'acquired') await this.safeRelease(req, lock)
+      if (outcome === 'acquired') this.releaseInBackground(req, lock)
       throw signal.reason
     }
     return outcome === 'acquired' ? { status: 'acquired', lock } : { status: outcome }
@@ -414,7 +416,8 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       let headerBytes: Buffer
       let lock: Buffer | null
       try {
-        ;[headerBytes, lock] = await redis.swrWaitSnapshotBuffer(
+        ;[headerBytes, lock] = await waitSnapshot(
+          redis,
           req.dataKey,
           req.lockKey,
           ENVELOPE_HEADER_SIZE - 1,
@@ -429,7 +432,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       if (header && isAcceptable(header.timing, accept, Date.now())) {
         let buf: Buffer | null
         try {
-          buf = await redis.getBuffer(req.dataKey)
+          buf = await redis.get(req.dataKey)
         } catch (err) {
           signal?.throwIfAborted()
           return { status: 'redis_error', err }
@@ -466,7 +469,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
   ) {
     // onEvent listeners run after tryLock and may abort the caller.
     if (req.signal?.aborted) {
-      await this.safeRelease(req, lock)
+      this.releaseInBackground(req, lock)
       throw req.signal.reason
     }
     const done = this.runRefresh(req, lock, trigger, stale)
@@ -516,19 +519,22 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       await this.endFailedRefresh(req, lock, renewal.lost)
       return this.reportFailure(key, { status: 'rejected', err }, stale)
     }
-    // A lost lock sends no write, so memory is left as it is.
-    if (renewal.lost) return { kind: 'ok', result: fetched(prepared.value) }
     if (prepared.kind === 'no-cache') {
-      await this.safeRelease(req, lock)
+      if (!renewal.lost) this.releaseInBackground(req, lock)
       return { kind: 'ok', result: fetched(prepared.value) }
     }
+    // A lost lock sends no write, so memory is left as it is.
+    if (renewal.lost) return { kind: 'ok', result: fetched(prepared.primary.value) }
     return { kind: 'ok', result: await this.commit(req, lock, prepared, trigger) }
   }
 
   private async endFailedRefresh(req: CacheRequest<Context>, lock: RedisLock, lockLost: boolean) {
     if (lockLost) return
     const { failureCooldownMs } = this.options
-    if (failureCooldownMs === 0) return this.safeRelease(req, lock)
+    if (failureCooldownMs === 0) {
+      this.releaseInBackground(req, lock)
+      return
+    }
     try {
       // A false return means set() or invalidate() cleared the lock first, so no marker is needed.
       await lock.cooldown(failureCooldownMs)
@@ -645,12 +651,16 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       this.prepareWrite(write, cachedAtMs, req.useMemory)
     const { codec } = this.options
     const primary = prepare({ key: req.key, value, lifetime, codec })
-    const entries: [PreparedWrite, ...PreparedWrite[]] = [
-      primary,
-      ...(batch?.secondary ?? []).map((write) => prepare(resolveSecondary(write, lifetime, codec))),
-    ]
+    const secondary = (batch?.secondary ?? []).map((write) =>
+      prepare(resolveSecondary(write, lifetime, codec)),
+    )
 
-    return { kind: 'write', value: primary.value, entries, durationMs: Date.now() - startedAt }
+    return {
+      kind: 'write',
+      primary,
+      secondary,
+      durationMs: Date.now() - startedAt,
+    }
   }
 
   private async commit(
@@ -660,41 +670,52 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     trigger: RefreshTrigger,
   ) {
     const { memory } = this.client
-    const { value, entries, durationMs } = prepared
-    const pending = memory.beginWrite(entries)
+    const { primary, secondary, durationMs } = prepared
+    const pending = memory.beginWrite(primary)
 
     let committed: boolean
     try {
-      committed = await lock.commit(entries)
+      committed = await lock.commit(primary)
     } catch (err) {
       // The commit may still have run in Redis, so evict memory. Return the value even under
       // protect-source because fetch already succeeded.
       memory.settle(pending, 'evict')
-      const [primary, ...secondary] = entries
-      const keys: SwrNonEmptyKeys = [primary.key, ...secondary.map((entry) => entry.key)]
-      this.emit?.(errorEvent('redis_error_fallback', req.key, { keys, err }))
-      // Release in the background so the caller doesn't wait out a second Redis timeout.
-      this.client.track(this.safeRelease(req, lock), req.waitUntil)
-      return fetched(value)
+      this.emit?.(errorEvent('redis_error_fallback', req.key, { keys: [req.key], err }))
+      this.releaseInBackground(req, lock)
+      return fetched(primary.value)
     }
 
     // Evict even when the lock was lost: if a reply was lost, a resend after reconnecting can find
-    // no lock because the first run already wrote every key.
+    // no lock because the first run already wrote the key.
     memory.settle(pending, committed ? 'populate' : 'evict')
-    this.emit?.(
-      committed
-        ? { type: 'refresh', trigger, key: req.key, durationMs }
-        : errorEvent('lock_lost', req.key, { durationMs }),
-    )
-    return fetched(value, committed ? entries[0].timing : undefined)
+    if (!committed) {
+      this.emit?.(errorEvent('lock_lost', req.key, { durationMs }))
+      return fetched(primary.value)
+    }
+    this.emit?.({ type: 'refresh', trigger, key: req.key, durationMs })
+    await Promise.all(secondary.map((entry) => this.writeSecondary(entry)))
+    return fetched(primary.value, primary.timing)
   }
 
-  private async safeRelease(req: CacheRequest<Context>, lock: RedisLock) {
+  // Secondaries may live in other Cluster slots, so each gets its own unguarded SET.
+  private async writeSecondary(entry: PreparedWrite) {
+    const { redis, memory } = this.client
+    const pending = memory.beginWrite(entry)
     try {
-      await lock.release()
+      await redis.set(entry.dataKey, entry.buffer, entry.ttlMs)
     } catch (err) {
-      this.emit?.(errorEvent('lock_release_failure', req.key, { err }))
+      memory.settle(pending, 'evict')
+      this.emit?.(errorEvent('redis_error_fallback', entry.key, { keys: [entry.key], err }))
+      return
     }
+    memory.settle(pending, 'populate')
+  }
+
+  private releaseInBackground(req: CacheRequest<Context>, lock: RedisLock) {
+    const release = lock.release().catch((err: unknown) => {
+      this.emit?.(errorEvent('lock_release_failure', req.key, { err }))
+    })
+    this.client.track(release, req.waitUntil)
   }
 
   private prepareWrite<V>(

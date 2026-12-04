@@ -12,7 +12,7 @@ export interface MemoryWrite {
   envelope?: Envelope<unknown>
 }
 
-export type PendingWrites = ReadonlyArray<MemoryWrite & { version: number }>
+export type PendingWrite = MemoryWrite & { readonly version: number }
 
 type SettleOutcome = 'populate' | 'evict'
 
@@ -21,8 +21,8 @@ export interface MemoryStore {
   beginRead(key: string): ReadGuard
   endRead(guard: ReadGuard | undefined): void
   populate(guard: ReadGuard, envelope: Envelope<unknown>, now: number): void
-  beginWrite(writes: readonly MemoryWrite[]): PendingWrites
-  settle(pending: PendingWrites, outcome: SettleOutcome): void
+  beginWrite(write: MemoryWrite): PendingWrite
+  settle(pending: PendingWrite, outcome: SettleOutcome): void
 }
 
 export const disabledMemory: MemoryStore = {
@@ -30,7 +30,7 @@ export const disabledMemory: MemoryStore = {
   beginRead: (key) => ({ key, version: 0 }),
   endRead: () => {},
   populate: () => {},
-  beginWrite: () => [],
+  beginWrite: ({ key }) => ({ key, version: 0 }),
   settle: () => {},
 }
 
@@ -81,21 +81,15 @@ export class LruMemory implements MemoryStore {
     this.store(guard.key, envelope)
   }
 
-  beginWrite(writes: readonly MemoryWrite[]): PendingWrites {
-    return writes.map(({ key, envelope }) => ({
-      key,
-      envelope,
-      version: this.versions.acquire(key),
-    }))
+  beginWrite({ key, envelope }: MemoryWrite): PendingWrite {
+    return { key, envelope, version: this.versions.acquire(key) }
   }
 
-  settle(pending: PendingWrites, outcome: SettleOutcome) {
-    for (const { key, envelope, version } of pending) {
-      const uncontested = this.versions.endWrite(key, version)
-      // If another write to the key finished meanwhile, which one Redis applied last is unknown.
-      if (outcome === 'populate' && envelope && uncontested) this.store(key, envelope)
-      else this.entries.delete(key)
-    }
+  settle({ key, envelope, version }: PendingWrite, outcome: SettleOutcome) {
+    const uncontested = this.versions.endWrite(key, version)
+    // If another write to the key finished meanwhile, which one Redis applied last is unknown.
+    if (outcome === 'populate' && envelope && uncontested) this.store(key, envelope)
+    else this.entries.delete(key)
   }
 
   private store(key: string, envelope: Envelope<unknown>) {
