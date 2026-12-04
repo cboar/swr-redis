@@ -22,16 +22,16 @@ const redis = createFakeNodeRedis()
 let fetches = 0
 const holding = Promise.withResolvers()
 const waiting = Promise.withResolvers()
+// Only the lock script replies busy. Resolving after setImmediate lets the waiter start polling.
+const send = redis.sendCommand.bind(redis)
+redis.sendCommand = async (...args) => {
+  const reply = await send(...args)
+  if (String(reply) === 'busy') setImmediate(waiting.resolve)
+  return reply
+}
 const caches = [
   createSwrClient({ redis, codec: jsonCodec() }),
-  createSwrClient({
-    redis,
-    codec: jsonCodec(),
-    pollInterval: 0.005,
-    onEvent: (event) => {
-      if (event.type === 'miss' && event.action === 'wait') waiting.resolve()
-    },
-  }),
+  createSwrClient({ redis, codec: jsonCodec(), pollInterval: 0.005 }),
 ].map((swr) =>
   swr.cache({
     key: (id) => `item:${id}`,

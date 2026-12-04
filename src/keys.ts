@@ -13,6 +13,8 @@ export function createRedisKeys(prefix: string) {
 
 export type RedisKeys = ReturnType<typeof createRedisKeys>
 
+export type NonEmptyKeys = readonly [string, ...string[]]
+
 export function requireNonEmpty(value: string, label: 'prefix' | 'name' | 'key') {
   if (value.length === 0) throw new SwrValidationError(`${label} must be a non-empty string`)
   // UTF-8 encoding replaces lone surrogates with U+FFFD, causing distinct values to collide in Redis.

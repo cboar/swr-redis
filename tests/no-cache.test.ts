@@ -4,6 +4,7 @@ import { SwrNoCache } from '../src/index.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import { DEFAULTS } from '../src/options.ts'
 import { createFakeRedis } from './fake-redis.ts'
+import { busyAcquires } from './helpers/acquire.ts'
 import { useRedisClock } from './helpers/clock.ts'
 import { createTestClient } from './helpers/client.ts'
 
@@ -48,15 +49,8 @@ test(
   async (t) => {
     const redis = createFakeRedis(1000)
     useRedisClock(t, redis)
-    const waiting = Promise.withResolvers<void>()
-    const swr = createTestClient({
-      redis,
-      ttl: 10,
-      pollInterval: 0.005,
-      onEvent: (e) => {
-        if (e.type === 'miss' && e.action === 'wait') waiting.resolve()
-      },
-    })
+    const waiting = busyAcquires(redis)
+    const swr = createTestClient({ redis, ttl: 10, pollInterval: 0.005 })
 
     let call = 0
     let releaseWinner!: () => void
@@ -84,7 +78,7 @@ test(
     await entered
     const pWaiter = cache.get()
 
-    await waiting.promise
+    await waiting
     releaseWinner()
     const [winnerRes, waiterRes] = await Promise.all([pWinner, pWaiter])
 
@@ -105,10 +99,7 @@ for (const stale of ['detached', 'inline', 'inline with waiter'] as const) {
     async (t) => {
       const redis = createFakeRedis(1000)
       useRedisClock(t, redis)
-      let waiterStarted!: () => void
-      const waiting = new Promise<void>((resolve) => {
-        waiterStarted = resolve
-      })
+      const waiting = busyAcquires(redis)
       const swr = createTestClient({
         redis,
         memory: true,
@@ -117,9 +108,6 @@ for (const stale of ['detached', 'inline', 'inline with waiter'] as const) {
         runtime: stale === 'detached' ? 'server' : 'serverless',
         staleWait: stale === 'inline with waiter' ? 10 : 0,
         pollInterval: 0.005,
-        onEvent: (event) => {
-          if (event.type === 'hit' && event.stale && !event.startedRevalidation) waiterStarted()
-        },
       })
       let calls = 0
       let fetchStarted!: () => void

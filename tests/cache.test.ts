@@ -434,14 +434,5 @@ test('invalidateKeys: sends one UNLINK per key and reports only the failed key a
   assert.equal(await redis.getBuffer(toDataKey('a')), null)
   assert.ok(await redis.getBuffer(toDataKey('b')))
   assert.equal(await redis.getBuffer(toDataKey('c')), null)
-  assert.deepEqual(events, [
-    {
-      type: 'error',
-      reason: 'redis_error_fallback',
-      severity: 'warn',
-      key: 'b',
-      keys: ['b'],
-      err: failure,
-    },
-  ])
+  assert.deepEqual(events, [{ type: 'error', reason: 'redis', key: 'b', err: failure }])
 })

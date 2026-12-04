@@ -7,12 +7,13 @@ import { createRedisKeys } from '../src/keys.ts'
 import { DEFAULTS } from '../src/options.ts'
 import { SwrTimeoutError, type SwrEvent } from '../src/index.ts'
 import { encodeEnvelope } from './helpers/envelope.ts'
-import { holdLock, interceptAcquire } from './helpers/acquire.ts'
+import { busyAcquires, holdLock, interceptAcquire } from './helpers/acquire.ts'
 import { interceptPoll, pollReply } from './helpers/poll.ts'
 import { COOLDOWN_MARKER } from '../src/lock.ts'
 import { createFakeRedis } from './fake-redis.ts'
 import { tick, useRedisClock } from './helpers/clock.ts'
 import { createTestClient } from './helpers/client.ts'
+import { eventLabel, recordEvents } from './helpers/events.ts'
 
 const { data: dataKey, lock: lockKey } = createRedisKeys(DEFAULTS.prefix)
 const envelope = (value: string | null, freshUntilMs: number, expiresAtMs = 10_000) =>
@@ -36,15 +37,9 @@ test(
     useRedisClock(t, redis)
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
-    const waiting = Promise.withResolvers<void>()
+    const waiting = busyAcquires(redis)
     let fetches = 0
-    const cache = createTestClient({
-      redis,
-      pollInterval: 0.001,
-      onEvent: (event) => {
-        if (event.type === 'miss' && event.action === 'wait') waiting.resolve()
-      },
-    }).cache({
+    const cache = createTestClient({ redis, pollInterval: 0.001 }).cache({
       key: 'cold',
       fetch: async (_ctx, { cacheWrite }) => {
         assert.equal(cacheWrite, 'attempt')
@@ -57,7 +52,7 @@ test(
     const winner = cache.get()
     await entered.promise
     const waiter = cache.get()
-    await waiting.promise
+    await waiting
     release.resolve()
     assert.deepEqual(await Promise.all([winner, waiter]), ['winner', 'winner'])
     assert.equal(fetches, 1)
@@ -93,18 +88,14 @@ test(
       lockGets++
       return get(key)
     }
-    const waiting = Promise.withResolvers<void>()
-    const events: SwrEvent[] = []
-    const cache = createTestClient({
-      redis,
-      pollInterval: 0.01,
-      onEvent: (event) => {
-        events.push(event)
-        if (event.type === 'miss' && event.action === 'wait') waiting.resolve()
-      },
-    }).cache({ key: 'passive', fetch: async () => assert.fail('passive waiter must not fetch') })
+    const waiting = busyAcquires(redis)
+    const { events, labels, onEvent } = recordEvents()
+    const cache = createTestClient({ redis, pollInterval: 0.01, onEvent }).cache({
+      key: 'passive',
+      fetch: async () => assert.fail('passive waiter must not fetch'),
+    })
     const pending = cache.get()
-    await waiting.promise
+    await waiting
     assert.equal(dataReads, 1)
     assert.equal(pollSnapshots, 0)
     await tick(t, redis, 9)
@@ -125,10 +116,8 @@ test(
     assert.equal(dataReads, 2, 'the resolving poll reads the value')
     assert.equal(redis.evalCallCount - evals, 1 + pollSnapshots)
     assert.equal(redis.setCallCount - sets, 1, 'the test write')
-    assert.deepEqual(events, [
-      { type: 'miss', key: 'passive', action: 'wait' },
-      { type: 'wait', key: 'passive', outcome: 'resolved', durationMs: 30 },
-    ])
+    assert.deepEqual(labels(), ['get:redis'])
+    assert.equal(events[0]?.type === 'get' && events[0].durationMs, 30)
   },
 )
 
@@ -141,17 +130,14 @@ test(
     const redis = createFakeRedis(1000)
     useRedisClock(t, redis)
     await holdLock(redis, lockKey('takeover'), 30, 'crashed')
-    const waiting = Promise.withResolvers<void>()
+    const waiting = busyAcquires(redis)
     let fetches = 0
-    const events: SwrEvent[] = []
+    const { labels, onEvent } = recordEvents()
     const cache = createTestClient({
       redis,
       pollInterval: 0.01,
       failureStrategy: 'protect-source',
-      onEvent: (event) => {
-        events.push(event)
-        if (event.type === 'miss' && event.action === 'wait') waiting.resolve()
-      },
+      onEvent,
     }).cache({
       key: 'takeover',
       fetch: async (_ctx, { cacheWrite }) => {
@@ -161,18 +147,14 @@ test(
       },
     })
     const pending = cache.get()
-    await waiting.promise
+    await waiting
     // The first two polls see the lock held; it expires at 30ms.
     for (let elapsed = 0; elapsed < 30; elapsed += 10) await tick(t, redis, 10)
     assert.equal(await pending, 'taken-over')
     assert.equal(fetches, 1)
     assert.equal(await redis.get(lockKey('takeover')), null)
     assert.ok(await redis.getBuffer(dataKey('takeover')))
-    assert.deepEqual(events, [
-      { type: 'miss', key: 'takeover', action: 'wait' },
-      { type: 'wait', key: 'takeover', outcome: 'lock_takeover', durationMs: 30 },
-      { type: 'refresh', key: 'takeover', trigger: 'lock_takeover', durationMs: 0 },
-    ])
+    assert.deepEqual(labels(), ['fetch:miss:ok', 'get:fetch'])
   },
 )
 
@@ -191,37 +173,29 @@ for (const failureStrategy of ['availability', 'protect-source'] as const) {
         pollSnapshots++
         return poll(...args)
       })
-      const waiting = Promise.withResolvers<void>()
-      const events: SwrEvent[] = []
+      const waiting = busyAcquires(redis)
+      const { events, onEvent } = recordEvents()
       const cache = createTestClient({
         redis,
         failureStrategy,
         fetchTimeout: 0.03,
         pollInterval: 0.01,
-        onEvent: (event) => {
-          events.push(event)
-          if (event.type === 'miss' && event.action === 'wait') waiting.resolve()
-        },
+        onEvent,
       }).cache({ key: 'timeout', fetch: async () => assert.fail('waiters never call the source') })
       const result = assert.rejects(
         cache.get(),
         (error) =>
           error instanceof SwrTimeoutError && error.key === 'timeout' && error.phase === 'wait',
       )
-      await waiting.promise
+      await waiting
       for (let elapsed = 0; elapsed < 30; elapsed += 10) await tick(t, redis, 10)
       await result
       assert.equal(pollSnapshots, 3)
       assert.equal(await redis.get(lockKey('timeout')), 'owner')
-      assert.equal(events.length, 3)
-      assert.deepEqual(events.slice(0, 2), [
-        { type: 'miss', key: 'timeout', action: 'wait' },
-        { type: 'wait', key: 'timeout', outcome: 'timeout', durationMs: 30 },
-      ])
-      const error = events[2]
-      assert.ok(error?.type === 'error' && error.reason === 'timeout')
-      assert.equal(error.severity, 'error')
-      assert.equal(error.durationMs, 30)
+      assert.equal(events.length, 1)
+      const [get] = events
+      assert.ok(get?.type === 'get' && !get.ok && get.err instanceof SwrTimeoutError)
+      assert.equal(get.durationMs, 30)
     },
   )
 }
@@ -238,22 +212,16 @@ for (const recovers of [true, false]) {
       const failure = new Error('source failure')
       const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
       const entered = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
-      let waiters = 0
-      const allWaiting = Promise.withResolvers<void>()
+      const allWaiting = busyAcquires(redis, 2)
       let fetches = 0
-      const events: SwrEvent[] = []
+      const { labels, onEvent } = recordEvents()
       // The waiting limit (80ms) ends before a second marker written at 50ms expires (100ms).
       const cache = createTestClient({
         redis,
         fetchTimeout: 0.08,
         failureCooldown: 0.05,
         pollInterval: 0.01,
-        onEvent: (event) => {
-          events.push(event)
-          if (event.type === 'miss' && event.action === 'wait' && ++waiters === 2) {
-            allWaiting.resolve()
-          }
-        },
+        onEvent,
       }).cache({
         key: 'cooling',
         fetch: async () => {
@@ -268,7 +236,7 @@ for (const recovers of [true, false]) {
       const first = cache.get()
       await entered[0]!.promise
       const waiting = Promise.allSettled([cache.get(), cache.get()])
-      await allWaiting.promise
+      await allWaiting
       gates[0]!.resolve()
       await assert.rejects(first, (err) => err === failure)
       assert.equal(await redis.get(lockKey('cooling')), COOLDOWN_MARKER)
@@ -301,15 +269,11 @@ for (const recovers of [true, false]) {
         )
         assert.equal(await redis.get(lockKey('cooling')), COOLDOWN_MARKER)
       }
-      assert.deepEqual(events.flatMap((e) => (e.type === 'wait' ? [e.outcome] : [])).sort(), [
-        'lock_takeover',
-        recovers ? 'resolved' : 'timeout',
-      ])
       assert.deepEqual(
-        events.flatMap((e) => (e.type === 'error' ? [`${e.reason}:${e.severity}`] : [])),
+        labels().sort(),
         recovers
-          ? ['fetch_cold_failure:error']
-          : ['fetch_cold_failure:error', 'fetch_cold_failure:error', 'timeout:error'],
+          ? ['fetch:miss:failed', 'fetch:miss:ok', 'get:failed', 'get:fetch', 'get:redis']
+          : ['fetch:miss:failed', 'fetch:miss:failed', 'get:failed', 'get:failed', 'get:failed'],
       )
     },
   )
@@ -485,10 +449,7 @@ for (const waiter of ['stale', 'cold'] as const) {
       assert.equal(await cache.get(), 'fresh')
       assert.equal(pollSnapshots, 2)
       assert.equal(acquires, 1)
-      assert.deepEqual(
-        events.map((event) => (event.type === 'wait' ? event.outcome : event.type)),
-        [waiter === 'stale' ? 'hit' : 'miss', 'resolved'],
-      )
+      assert.deepEqual(events.map(eventLabel), ['get:redis'])
     },
   )
 }
@@ -516,7 +477,6 @@ for (const scenario of ['timeout', 'unlocked'] as const) {
       )
       await holdLock(redis, lockKey(key), 5000)
 
-      const waiting = Promise.withResolvers<void>()
       let acquireCalls = 0
       let fetches = 0
       const events: SwrEvent[] = []
@@ -524,6 +484,7 @@ for (const scenario of ['timeout', 'unlocked'] as const) {
         acquireCalls++
         return acquire(...args)
       })
+      const waiting = busyAcquires(redis)
 
       if (scenario === 'unlocked') {
         interceptPoll(redis, async (poll, ...args) => {
@@ -536,10 +497,7 @@ for (const scenario of ['timeout', 'unlocked'] as const) {
         redis,
         staleWait: 0.03,
         pollInterval: scenario === 'timeout' ? 0.01 : 0.001,
-        onEvent: (event) => {
-          events.push(event)
-          if (event.type === 'hit' && event.stale && !event.startedRevalidation) waiting.resolve()
-        },
+        onEvent: (event) => events.push(event),
       }).cache<string | undefined>({
         key,
         fetch: async () => `fetched-${++fetches}`,
@@ -547,16 +505,13 @@ for (const scenario of ['timeout', 'unlocked'] as const) {
 
       const pending = cache.get()
       if (scenario === 'timeout') {
-        await waiting.promise
+        await waiting
         for (let elapsed = 0; elapsed < 30; elapsed += 10) await tick(t, redis, 10)
       }
       assert.equal(await pending, undefined)
       assert.equal(acquireCalls, 1, 'stale waiter must not attempt lock steal')
       assert.equal(fetches, 0)
-      assert.deepEqual(
-        events.map((event) => (event.type === 'wait' ? event.outcome : event.type)),
-        ['hit', scenario === 'timeout' ? 'timeout' : 'stale_fallback'],
-      )
+      assert.deepEqual(events.map(eventLabel), ['get:redis:stale'])
     },
   )
 }
@@ -569,21 +524,18 @@ test(
     const redis = createFakeRedis(1000)
     useRedisClock(t, redis)
     await holdLock(redis, lockKey('suppressed'), 60_000)
-    const waiting = Promise.withResolvers<void>()
-    const cache = createTestClient({
-      redis,
-      pollInterval: 0.1,
-      onEvent: (event) => {
-        if (event.type === 'miss' && event.action === 'wait') waiting.resolve()
-      },
-    }).cache({ key: 'suppressed', fetch: async () => assert.fail('aborted waiter must not fetch') })
+    const waiting = busyAcquires(redis)
+    const cache = createTestClient({ redis, pollInterval: 0.1 }).cache({
+      key: 'suppressed',
+      fetch: async () => assert.fail('aborted waiter must not fetch'),
+    })
 
     const controller = new AbortController()
     const { signal } = controller
     // Registered first, so it runs before the poll sleep's listener.
     signal.addEventListener('abort', (event) => event.stopImmediatePropagation())
     const pending = cache.get(undefined, { signal })
-    await waiting.promise
+    await waiting
 
     // A normal wake disposes of its listener before the next sleep registers another.
     await tick(t, redis, 200)

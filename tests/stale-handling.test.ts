@@ -4,24 +4,22 @@ import { setImmediate } from 'node:timers/promises'
 import {
   SwrTimeoutError,
   SwrValidationError,
+  type SwrClientOptions,
   type SwrEvent,
-  type SwrRuntime,
 } from '../src/index.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import { COOLDOWN_MARKER } from '../src/lock.ts'
 import { DEFAULTS } from '../src/options.ts'
 import { createFakeRedis } from './fake-redis.ts'
-import { holdLock } from './helpers/acquire.ts'
+import { busyAcquires, holdLock } from './helpers/acquire.ts'
 import { interceptPoll } from './helpers/poll.ts'
 import { tick, useRedisClock } from './helpers/clock.ts'
 import { gateCommand } from './helpers/command-gate.ts'
 import { encodeEnvelope } from './helpers/envelope.ts'
 import { createTestClient } from './helpers/client.ts'
+import { eventLabel } from './helpers/events.ts'
 
 const { data: dataKey, lock: lockKey } = createRedisKeys(DEFAULTS.prefix)
-
-const errorEvents = (events: SwrEvent[]) =>
-  events.flatMap((e) => (e.type === 'error' ? [`${e.reason}:${e.severity}`] : []))
 
 test(
   'Defaults (staleWait 0): the winner returns stale at once; its refresh ignores the caller signal and is tracked by waitUntil and drain',
@@ -77,7 +75,7 @@ test(
 )
 
 test(
-  'Defaults: a failed background refresh keeps the stale entry, reports stale_fallback once, and cools the key down',
+  'Defaults: a failed background refresh keeps the stale entry, reports the failed fetch once, and cools the key down',
   { timeout: 5000 },
   async (t) => {
     const redis = createFakeRedis(1000)
@@ -109,7 +107,10 @@ test(
     await swr.drain()
     assert.equal(await redis.get(lockKey('bg-failure')), COOLDOWN_MARKER)
     assert.deepEqual(await redis.getBuffer(dataKey('bg-failure')), stored)
-    assert.deepEqual(errorEvents(events), ['stale_fallback:warn'])
+    assert.deepEqual(events.filter((e) => e.type === 'fetch').map(eventLabel), [
+      'fetch:miss:ok',
+      'fetch:stale:failed',
+    ])
 
     assert.equal(await cache.get(), 'v-1')
     await swr.drain()
@@ -164,7 +165,7 @@ for (const hook of [false, true]) {
 
 const STALE_WAIT_CASES: {
   name: string
-  runtime: SwrRuntime
+  runtime: SwrClientOptions['runtime']
   staleWait: number
   hook?: boolean
   // Which step outlasts staleWait: the source call, or the commit reply after the source succeeds.
@@ -279,31 +280,19 @@ for (const { name, runtime, staleWait, hook, slow, source } of STALE_WAIT_CASES)
   })
 }
 
-for (const { failure, outcome, isFatal, event } of [
-  {
-    failure: new Error('transient'),
-    outcome: 'stale',
-    isFatal: () => false,
-    event: 'stale_fallback:warn',
-  },
+for (const { failure, outcome, isFatal } of [
+  { failure: new Error('transient'), outcome: 'stale', isFatal: () => false },
   {
     failure: new RangeError('schema mismatch'),
     outcome: 'rejects',
     isFatal: (error: unknown) => error instanceof RangeError,
-    event: 'fatal:error',
   },
   {
     failure: new SwrValidationError('contract violation'),
     outcome: 'rejects',
     isFatal: () => false,
-    event: 'fatal:error',
   },
-  {
-    failure: new SwrTimeoutError('nested', 5, 'fetch'),
-    outcome: 'stale',
-    isFatal: () => false,
-    event: 'stale_fallback:warn',
-  },
+  { failure: new SwrTimeoutError('nested', 5, 'fetch'), outcome: 'stale', isFatal: () => false },
 ] as const) {
   test(`Stale refresh failure for an attached winner: ${failure.name} ${outcome === 'stale' ? 'serves stale' : 'is fatal'}`, async (t) => {
     const redis = createFakeRedis(1000)
@@ -334,7 +323,10 @@ for (const { failure, outcome, isFatal, event } of [
     assert.equal(calls, 2)
     assert.deepEqual(await redis.getBuffer(dataKey('failure')), stored)
     assert.equal(await redis.get(lockKey('failure')), COOLDOWN_MARKER)
-    assert.deepEqual(errorEvents(events), [event])
+    assert.deepEqual(events.slice(2).map(eventLabel), [
+      'fetch:stale:failed',
+      outcome === 'stale' ? 'get:redis:stale' : 'get:failed',
+    ])
   })
 }
 
@@ -346,16 +338,13 @@ test(
     useRedisClock(t, redis)
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
-    const waiting = Promise.withResolvers<void>()
+    const waiting = busyAcquires(redis)
     let calls = 0
     const cache = createTestClient({
       redis,
       runtime: 'serverless',
       staleWait: 10,
       pollInterval: 0.001,
-      onEvent: (event) => {
-        if (event.type === 'hit' && event.stale && !event.startedRevalidation) waiting.resolve()
-      },
     }).cache({
       key: 'wait',
       ttl: 5,
@@ -372,7 +361,7 @@ test(
     const winner = cache.get()
     await entered.promise
     const loser = cache.get()
-    await waiting.promise
+    await waiting
     release.resolve()
     assert.deepEqual(await Promise.all([winner, loser]), ['v2', 'v2'])
     assert.equal(calls, 2)
@@ -387,19 +376,15 @@ test(
     useRedisClock(t, redis)
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
-    const waiting = Promise.withResolvers<void>()
+    const waiting = busyAcquires(redis)
     const failure = new SwrValidationError('fatal')
-    const polls: string[] = []
     let calls = 0
+    // staleWait outlasts the test timeout, so only seeing the cooldown can end the wait.
     const cache = createTestClient({
       redis,
       runtime: 'serverless',
       staleWait: 10,
       pollInterval: 0.001,
-      onEvent: (event) => {
-        if (event.type === 'wait') polls.push(event.outcome)
-        if (event.type === 'hit' && event.stale && !event.startedRevalidation) waiting.resolve()
-      },
     }).cache({
       key: 'failed-winner',
       ttl: 5,
@@ -415,12 +400,11 @@ test(
     const winner = assert.rejects(cache.get(), (error) => error === failure)
     await entered.promise
     const loser = cache.get()
-    await waiting.promise
+    await waiting
     release.resolve()
     await winner
     assert.equal(await loser, 'stale')
     assert.equal(await redis.get(lockKey('failed-winner')), COOLDOWN_MARKER)
-    assert.deepEqual(polls, ['stale_fallback'])
     assert.equal(calls, 2)
   },
 )
@@ -444,9 +428,7 @@ test(
       onEvent: (event) => events.push(event),
     }).cache({ key: 'cooling', fetch: async () => assert.fail('must not fetch') })
     assert.equal(await cache.get(), 'stale')
-    assert.deepEqual(events, [
-      { type: 'hit', key: 'cooling', source: 'redis', stale: true, startedRevalidation: false },
-    ])
+    assert.deepEqual(events.map(eventLabel), ['get:redis:stale'])
   },
 )
 
@@ -455,7 +437,7 @@ for (const { name, staleWait, fetchTimeout } of [
   { name: 'the waiting limit caps staleWait: Infinity', staleWait: Infinity, fetchTimeout: 0.04 },
 ]) {
   test(
-    `staleWait: a polling stale caller returns stale when ${name}, emitting no timeout event`,
+    `staleWait: a polling stale caller returns stale when ${name}`,
     { timeout: 2000 },
     async (t) => {
       t.mock.timers.enable({ apis: ['setTimeout'] })
@@ -467,26 +449,22 @@ for (const { name, staleWait, fetchTimeout } of [
         dataKey('stale-timeout'),
         encodeEnvelope({ value: 'stale', cachedAtMs: 0, freshUntilMs: 500, expiresAtMs: 10_000 }),
       )
-      const waiting = Promise.withResolvers<void>()
+      const waiting = busyAcquires(redis)
       const events: SwrEvent[] = []
       const cache = createTestClient({
         redis,
         staleWait,
         fetchTimeout,
         pollInterval: 0.01,
-        onEvent: (event) => {
-          events.push(event)
-          if (event.type === 'hit') waiting.resolve()
-        },
+        onEvent: (event) => events.push(event),
       }).cache({ key: 'stale-timeout', fetch: async () => assert.fail('must not fetch') })
       const pending = cache.get()
-      await waiting.promise
+      await waiting
       for (let elapsed = 0; elapsed < 40; elapsed += 10) await tick(t, redis, 10)
       assert.equal(await pending, 'stale')
       assert.equal(await redis.get(lockKey('stale-timeout')), 'winner')
-      assert.deepEqual(events.slice(1), [
-        { type: 'wait', key: 'stale-timeout', outcome: 'timeout', durationMs: 40 },
-      ])
+      assert.deepEqual(events.map(eventLabel), ['get:redis:stale'])
+      assert.equal(events[0]?.type === 'get' && events[0].durationMs, 40)
     },
   )
 }
@@ -507,17 +485,14 @@ for (const role of ['winner', 'poller'] as const) {
       if (role === 'poller') await holdLock(redis, lockKey('expiring'), 5000, 'winner')
       const entered = Promise.withResolvers<void>()
       const release = Promise.withResolvers<void>()
-      const waiting = Promise.withResolvers<void>()
-      const polls: string[] = []
+      const waiting = role === 'poller' ? busyAcquires(redis) : undefined
+      const events: SwrEvent[] = []
       let calls = 0
       const cache = createTestClient({
         redis,
         staleWait: role === 'winner' ? 0.5 : 10,
         pollInterval: 0.01,
-        onEvent: (event) => {
-          if (event.type === 'wait') polls.push(event.outcome)
-          if (event.type === 'hit') waiting.resolve()
-        },
+        onEvent: (event) => events.push(event),
       }).cache({
         key: 'expiring',
         fetch: async () => {
@@ -535,7 +510,7 @@ for (const role of ['winner', 'poller'] as const) {
         await entered.promise
         await tick(t, redis, 500)
       } else {
-        await waiting.promise
+        await waiting
         await tick(t, redis, 100)
         assert.equal(calls, 0)
         // The winner gives up without writing; a usable snapshot would now be served.
@@ -549,7 +524,11 @@ for (const role of ['winner', 'poller'] as const) {
       assert.equal(result.value, 'fresh')
       assert.equal(result.source, 'fetch')
       assert.equal(calls, 1)
-      assert.deepEqual(polls, role === 'winner' ? [] : ['lock_takeover'])
+      // The winner's refresh started with usable stale data; the poller takes over as cold.
+      assert.deepEqual(events.map(eventLabel), [
+        role === 'winner' ? 'fetch:stale:ok' : 'fetch:miss:ok',
+        'get:fetch',
+      ])
     },
   )
 }

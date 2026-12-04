@@ -2,8 +2,9 @@ import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { Cluster } from 'ioredis'
 import { createCluster } from 'redis'
-import { SwrNoCache, SwrWriteBatch, type SwrEvent } from '../../src/index.ts'
+import { SwrNoCache, SwrWriteBatch } from '../../src/index.ts'
 import { createRedisKeys } from '../../src/keys.ts'
+import { busyAcquires } from '../helpers/acquire.ts'
 import { createTestClient } from '../helpers/client.ts'
 import { uniquePrefix } from '../helpers/redis.ts'
 
@@ -52,17 +53,16 @@ for (const [label, connect] of clusters) {
       const key = (id: string) => id
       const fetched: string[] = []
       const errors: string[] = []
-      const waiting = Promise.withResolvers<void>()
       const swr = createTestClient({
         redis,
         prefix,
         ttl: 5,
         pollInterval: 0.005,
-        onEvent: (event: SwrEvent) => {
-          if (event.type === 'miss' && event.action === 'wait') waiting.resolve()
+        onEvent: (event) => {
           if (event.type === 'error') errors.push(event.reason)
         },
       })
+      const waiting = busyAcquires(redis)
       const cache = swr.cache({
         key,
         memory: false,
@@ -97,7 +97,7 @@ for (const [label, connect] of clusters) {
         memory: false,
         fetch: async () => {
           fetchStarted.resolve()
-          await waiting.promise
+          await waiting
           return 'held'
         },
       })

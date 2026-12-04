@@ -1,18 +1,6 @@
 import { SwrValidationError } from './errors.ts'
 import { requireNonEmpty } from './keys.ts'
-import type {
-  SwrCacheOptions,
-  SwrClientOptions,
-  SwrCodec,
-  SwrCompressionOption,
-  SwrFailureStrategy,
-  SwrMemoryOptions,
-  SwrRuntime,
-  SwrSharedOptions,
-  SwrStaleOption,
-  SwrTtlOption,
-  SwrValueMode,
-} from './types.ts'
+import type { SwrCacheOptions, SwrClientOptions, SwrCodec, SwrSharedOptions } from './types.ts'
 
 export const DEFAULTS = {
   prefix: 'default',
@@ -34,41 +22,17 @@ export const DEFAULTS = {
 export const MAX_TIMER_MS = 2_147_483_647
 export const POLL_JITTER = 0.3
 
-export interface ResolvedClientOptions {
-  readonly prefix: string
-  readonly runtime: SwrRuntime
-  readonly codec: SwrCodec<unknown>
-  readonly valueMode: SwrValueMode
-  readonly memory?: ResolvedMemory
-  readonly failureStrategy: SwrFailureStrategy
-  // Kept unmerged so each cache resolves overrides together.
-  readonly shared: SwrSharedOptions
-}
+export type ResolvedClientOptions = ReturnType<typeof resolveClientOptions>
 
-export interface ResolvedCacheOptions<T, Context> {
-  readonly keyOf: (context: Context) => string
-  readonly ttl: SwrTtlOption<T, Context>
-  readonly stale: SwrStaleOption<T, Context>
-  readonly failureStrategy: SwrFailureStrategy
-  // Also caps how long a caller waits behind another fetch.
-  readonly fetchTimeoutMs: number
-  readonly staleWaitMs: number
-  readonly failureCooldownMs: number
-  readonly lockTtlMs: number
-  readonly pollIntervalMs: number
-  readonly compression: ResolvedCompression
-  readonly isFatal?: (err: unknown) => boolean
-  readonly codec: SwrCodec<T>
-  readonly memoryEnabled: boolean
-}
+export type ResolvedCacheOptions<T, Context> = ReturnType<typeof resolveCacheOptions<T, Context>>
 
 export type ResolvedMemory = NonNullable<ReturnType<typeof resolveMemory>>
 
-export type ResolvedCompression = Required<Exclude<SwrCompressionOption, boolean>>
+export type ResolvedCompression = ReturnType<typeof resolveCompression>
 
 export function resolveClientOptions(
   options: Omit<SwrClientOptions, 'redis' | 'onEvent' | 'waitUntil'>,
-): ResolvedClientOptions {
+) {
   const {
     prefix = DEFAULTS.prefix,
     runtime = DEFAULTS.runtime,
@@ -88,6 +52,7 @@ export function resolveClientOptions(
     valueMode,
     memory: resolveMemory(memory),
     failureStrategy: shared.failureStrategy ?? DEFAULTS.failureStrategy,
+    // Kept unmerged so each cache resolves overrides together.
     shared,
   }
 }
@@ -95,7 +60,7 @@ export function resolveClientOptions(
 export function resolveCacheOptions<T, Context>(
   client: ResolvedClientOptions,
   cache: SwrCacheOptions<T, Context>,
-): ResolvedCacheOptions<T, Context> {
+) {
   if (cache.name !== undefined) requireNonEmpty(cache.name, 'name')
   validateFields({ ...cache, ttl: numeric(cache.ttl), stale: numeric(cache.stale) })
   const { shared } = client
@@ -109,6 +74,7 @@ export function resolveCacheOptions<T, Context>(
     ttl,
     stale,
     failureStrategy: cache.failureStrategy ?? client.failureStrategy,
+    // Also caps how long a caller waits behind another fetch.
     fetchTimeoutMs: toMs(cache.fetchTimeout ?? shared.fetchTimeout ?? DEFAULTS.fetchTimeout),
     staleWaitMs: toNonNegativeMs(cache.staleWait ?? shared.staleWait ?? DEFAULTS.staleWait),
     failureCooldownMs: toNonNegativeMs(
@@ -129,7 +95,7 @@ export function resolveStaleWaitMs(staleWait: number) {
   return toNonNegativeMs(staleWait)
 }
 
-export function resolveMemory(option: boolean | SwrMemoryOptions | undefined) {
+export function resolveMemory(option: SwrClientOptions['memory']) {
   if (!option) return undefined
   const { maxEntries, maxTtl } = option === true ? {} : option
   check(maxEntries, isPositiveSafeInteger, 'memory.maxEntries must be a positive safe integer')
@@ -151,7 +117,7 @@ function resolveKey<Context>(key: string | ((context: Context) => string)) {
   return () => staticKey
 }
 
-export function resolveCompression(option: SwrCompressionOption | undefined) {
+export function resolveCompression(option: SwrSharedOptions['compression']) {
   if (option === false) return { level: 0, minBytes: 0 }
   const { level = DEFAULTS.compression.level, minBytes = DEFAULTS.compression.minBytes } =
     typeof option === 'object' ? option : {}

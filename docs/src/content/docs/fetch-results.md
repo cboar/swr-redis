@@ -48,9 +48,9 @@ const profileCache = swr.cache<Profile | null, string>({
 ```
 
 Nothing is written to Redis or memory, existing entries are left untouched, the
-lock is released without a cooldown, and no `refresh` event is emitted. If the
-caller already detached and returned a stale value, the `SwrNoCache` result is
-discarded.
+lock is released without a cooldown, and the `fetch` event reports success. If
+the caller already detached and returned a stale value, the `SwrNoCache` result
+is discarded.
 
 ## Write related keys with `SwrWriteBatch`
 
@@ -115,5 +115,5 @@ only then are the secondary entries written, in parallel:
 
 Post-fetch write errors follow the normal
 [after-fetch behavior](/swr-redis/consistency/#failure-strategies): the
-caller still receives `primary`, and a `redis_error_fallback` event names the
-key that failed. A failed secondary leaves `primary` cached.
+caller still receives `primary`, and a `redis` error event names the key that
+failed. A failed secondary leaves `primary` cached.

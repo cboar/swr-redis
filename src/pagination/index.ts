@@ -18,15 +18,15 @@ export interface SwrPaginatedPage<TItem> {
   totalDocs?: number
 }
 
-export type SwrPaginationData<TItem> = { docs: TItem[]; totalDocs?: number } | TItem[]
+type SwrPaginationData<TItem> = { docs: TItem[]; totalDocs?: number } | TItem[]
 
-export interface SwrPageKeyInput<Context = void> {
+interface SwrPageKeyInput<Context = void> {
   context: Context
   pageIndex: number
   pageSize: number
 }
 
-export interface SwrPaginationRange {
+interface SwrPaginationRange {
   skip: number
   limit: number
 }

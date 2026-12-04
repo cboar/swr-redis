@@ -72,10 +72,12 @@ never aborts the fetch: aborting would livelock a key whose callers all give up
 before the source responds. `fetchTimeout` is the fetch's only bound, and late
 results are discarded.
 
-The refresh reports its own failure once, based on whether usable stale data
-remains when it settles, so telemetry does not depend on whether a caller is
-still attached. Hitting the waiting limit (`fetchTimeout`) never triggers a
-direct fetch. `failureStrategy` applies to Redis failures only.
+Each source call reports one `fetch` event when it settles, so telemetry does
+not depend on whether a caller is still attached. Encoding and validating the
+result run inside that fetch, so a post-fetch bug reports as a failed fetch even
+when stale data hides it from callers. Hitting the waiting limit
+(`fetchTimeout`) never triggers a direct fetch. `failureStrategy` applies to
+Redis failures only.
 
 ## Cancellation is checked between steps
 

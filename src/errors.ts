@@ -1,5 +1,3 @@
-import type { SwrTimeoutPhase } from './types.ts'
-
 /** Base class for errors thrown by `swr-redis`. Treated as fatal if thrown from `fetch`, except `SwrTimeoutError`. */
 export class SwrCacheError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -18,9 +16,10 @@ export function isFatalError(err: unknown, customIsFatal?: (err: unknown) => boo
 export class SwrTimeoutError extends SwrCacheError {
   readonly key: string
   readonly elapsedMs: number
-  readonly phase: SwrTimeoutPhase
+  /** The deadline that expired: the waiting limit (`'wait'`) or `fetchTimeout` (`'fetch'`). */
+  readonly phase: 'wait' | 'fetch'
 
-  constructor(key: string, elapsedMs: number, phase: SwrTimeoutPhase) {
+  constructor(key: string, elapsedMs: number, phase: 'wait' | 'fetch') {
     super(`SWR ${phase} timeout exceeded (${elapsedMs}ms) for key: "${key}"`)
     this.name = 'SwrTimeoutError'
     this.key = key
@@ -31,18 +30,13 @@ export class SwrTimeoutError extends SwrCacheError {
 
 /** Thrown under `'protect-source'` when Redis fails before a fetch with no stale value to serve, or during `set`, `invalidate`, or `invalidateKeys`. */
 export class SwrRedisError extends SwrCacheError {
-  readonly key?: string
+  readonly key: string
   readonly keys: readonly string[]
 
-  constructor(keys: readonly string[], cause: unknown) {
-    const [key] = keys
+  constructor(key: string, cause: unknown, keys: readonly string[] = [key]) {
     const reason = cause instanceof Error ? cause.message : String(cause)
     const target =
-      keys.length === 0
-        ? ''
-        : keys.length === 1
-          ? ` for key "${key}"`
-          : ` for ${keys.length} keys ("${key}", ...)`
+      keys.length === 1 ? ` for key "${key}"` : ` for ${keys.length} keys ("${key}", ...)`
     super(`SWR Redis error${target}: ${reason}`, { cause })
     this.name = 'SwrRedisError'
     this.key = key

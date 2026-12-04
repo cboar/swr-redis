@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout } from 'node:timers/promises'
-import { SwrNoCache, type SwrEvent } from '../../src/index.ts'
+import { SwrNoCache } from '../../src/index.ts'
 import { createRedisKeys } from '../../src/keys.ts'
 import { DEFAULTS } from '../../src/options.ts'
+import { busyAcquires } from '../helpers/acquire.ts'
 import { createTestClient } from '../helpers/client.ts'
 import {
   connectNodeRedis,
@@ -24,15 +25,8 @@ for (const [client, connect] of integrationClients) {
       const redis = await connect(t, uniquePrefix('script-flush'))
       if (!redis) return
 
-      let waiting = Promise.withResolvers<void>()
       const fetched: string[] = []
-      const cache = createTestClient({
-        redis,
-        pollInterval: 0.005,
-        onEvent: (event) => {
-          if (event.type === 'miss' && event.action === 'wait') waiting.resolve()
-        },
-      }).cache({
+      const cache = createTestClient({ redis, pollInterval: 0.005 }).cache({
         key: (id: string) => `flush:${id}`,
         memory: false,
         fetch: async (id) => {
@@ -46,10 +40,10 @@ for (const [client, connect] of integrationClients) {
         assert.equal(await cache.get(`fetch${n}`), `value-fetch${n}`)
         assert.equal(await cache.get(`fetch${n}`), `value-fetch${n}`)
         assert.equal(await cache.get(`skip${n}`), `value-skip${n}`)
-        waiting = Promise.withResolvers<void>()
+        const waiting = busyAcquires(redis)
         await redis.set(toLockKey(cache.key(`wait${n}`)), Buffer.from('other-owner'))
         const pending = cache.get(`wait${n}`)
-        await waiting.promise
+        await waiting
         await cache.set(`wait${n}`, 'committed')
         assert.equal(await pending, 'committed')
         await cache.invalidate(`fetch${n}`)
@@ -81,14 +75,14 @@ for (const [holder, waiter] of [
 
       const prefix = uniquePrefix('mixed')
       const fetchStarted = Promise.withResolvers<void>()
-      const waiting = Promise.withResolvers<void>()
+      let waiting: Promise<void> | undefined
       let fetches = 0
       const holding = createTestClient({ redis: clients[holder], prefix, ttl: 5 }).cache({
         key: 'shared',
         fetch: async () => {
           fetches++
           fetchStarted.resolve()
-          await waiting.promise
+          await waiting
           return { from: holder }
         },
       })
@@ -97,13 +91,11 @@ for (const [holder, waiter] of [
         prefix,
         ttl: 5,
         pollInterval: 0.005,
-        onEvent: (event: SwrEvent) => {
-          if (event.type === 'miss' && event.action === 'wait') waiting.resolve()
-        },
       }).cache({
         key: 'shared',
         fetch: async () => assert.fail('the waiter must not fetch'),
       })
+      waiting = busyAcquires(clients[waiter])
 
       const held = holding.get()
       await fetchStarted.promise

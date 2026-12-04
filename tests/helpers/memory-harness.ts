@@ -7,9 +7,8 @@ import { DEFAULTS, resolveClientOptions, resolveMemory } from '../../src/options
 import { createClientInternals } from '../../src/client.ts'
 import type {
   SwrCacheOptions,
+  SwrClientOptions,
   SwrEvent,
-  SwrMemoryOptions,
-  SwrRuntime,
   SwrSharedOptions,
 } from '../../src/types.ts'
 import type { TestContext } from 'node:test'
@@ -17,13 +16,15 @@ import { createFakeRedis } from '../fake-redis.ts'
 import { useRedisClock } from './clock.ts'
 import { testCodec } from './envelope.ts'
 
-export function createLruMemory(options: true | SwrMemoryOptions = true): LruMemory {
+export function createLruMemory(
+  options: Exclude<SwrClientOptions['memory'], false | undefined> = true,
+): LruMemory {
   return new LruMemory(resolveMemory(options)!)
 }
 
 export interface MemoryHarnessClientOptions extends SwrSharedOptions {
   onEvent?: (event: SwrEvent) => void
-  runtime?: SwrRuntime
+  runtime?: SwrClientOptions['runtime']
 }
 
 // Uses the real client wiring and fails the test if any key versions leak.

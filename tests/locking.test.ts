@@ -10,6 +10,7 @@ import { createFakeRedis } from './fake-redis.ts'
 import { gateCommand } from './helpers/command-gate.ts'
 import { tick, useRedisClock } from './helpers/clock.ts'
 import { createTestClient } from './helpers/client.ts'
+import { eventLabel } from './helpers/events.ts'
 
 const { data: toDataKey, lock: toLockKey } = createRedisKeys(DEFAULTS.prefix)
 
@@ -164,10 +165,12 @@ for (const outcome of ['resolves', 'rejects'] as const) {
     assert.equal(await redis.getBuffer(toDataKey('renew-lost')), null)
     // Neither a commit nor a cooldown swap replaces the new owner's lock.
     assert.equal(await redis.get(toLockKey('renew-lost')), 'other-owner')
-    assert.deepEqual(
-      events.flatMap((e) => (e.type === 'error' ? [`${e.reason}:${e.severity}`] : [])),
-      outcome === 'resolves' ? ['lock_lost:warn'] : ['lock_lost:warn', 'fetch_cold_failure:error'],
-    )
+    assert.deepEqual(events.map(eventLabel), [
+      'error:lock_lost',
+      ...(outcome === 'resolves'
+        ? ['fetch:miss:ok', 'get:fetch']
+        : ['fetch:miss:failed', 'get:failed']),
+    ])
   })
 }
 
@@ -206,10 +209,7 @@ test('Lock renewal: a renewal reply delayed past the commit is not reported as l
   assert.equal(await reply, '0')
   await setImmediate()
   assert.ok(await redis.getBuffer(toDataKey('renew-late')))
-  assert.deepEqual(
-    events.map((e) => (e.type === 'error' ? e.reason : e.type)),
-    ['miss', 'refresh'],
-  )
+  assert.deepEqual(events.map(eventLabel), ['fetch:miss:ok', 'get:fetch'])
 })
 
 test('fetchTimeout equal to lockTtl: renewals hold the lock until the timeout, so the cooldown swap succeeds', async (t) => {
@@ -242,8 +242,5 @@ test('fetchTimeout equal to lockTtl: renewals hold the lock until the timeout, s
   assert.ok(signal.aborted)
   assert.equal(await redis.get(toLockKey('timeout-lock')), COOLDOWN_MARKER)
   assert.equal(await redis.pttl(toLockKey('timeout-lock')), 1000)
-  assert.deepEqual(
-    events.flatMap((e) => (e.type === 'error' ? [`${e.reason}:${e.severity}`] : [])),
-    ['timeout:error'],
-  )
+  assert.deepEqual(events.map(eventLabel), ['fetch:miss:failed', 'get:failed'])
 })

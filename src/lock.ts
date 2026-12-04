@@ -1,5 +1,5 @@
-import { randomBytes } from 'node:crypto'
-import { defineScript, type RedisPort, type Script } from './redis.ts'
+import { createHash, randomBytes } from 'node:crypto'
+import type { RedisPort } from './redis.ts'
 
 // Held in the lock key after a failed fetch. Owner tokens are 8 bytes, so it can't collide.
 export const COOLDOWN_MARKER = 'CD'
@@ -65,6 +65,16 @@ const WAIT_SNAPSHOT_SCRIPT = `
 return { redis.call("GETRANGE", KEYS[1], 0, ARGV[1]), redis.call("GET", KEYS[2]) }
 `
 
+// `name` becomes an ioredis method on the caller's client, hence the prefix.
+function defineScript(name: string, numberOfKeys: number, lua: string) {
+  return {
+    name: `swr${name}`,
+    numberOfKeys,
+    lua,
+    sha: createHash('sha1').update(lua).digest('hex'),
+  }
+}
+
 // Yes/no scripts return "1" or "0" strings: ioredis `stringNumbers` would turn integer replies
 // into strings, while string replies arrive as Buffers from both adapters.
 export const SCRIPTS = {
@@ -76,6 +86,8 @@ export const SCRIPTS = {
   setAndClearLock: defineScript('SetAndClearLock', 2, SET_AND_CLEAR_LOCK_SCRIPT),
   waitSnapshot: defineScript('WaitSnapshot', 2, WAIT_SNAPSHOT_SCRIPT),
 }
+
+export type Script = (typeof SCRIPTS)[keyof typeof SCRIPTS]
 
 const isYes = (reply: unknown) => String(reply) === '1'
 

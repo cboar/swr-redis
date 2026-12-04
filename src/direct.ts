@@ -1,4 +1,4 @@
-import { awaitWithin, type BoundedFetch, type FetchFailure } from './timing.ts'
+import { awaitWithin, type BoundedFetch } from './timing.ts'
 
 interface Entry<T> {
   readonly fetch: BoundedFetch<T>
@@ -8,12 +8,6 @@ interface Entry<T> {
 // Coalesces one in-flight direct fetch per key across concurrent callers.
 export class DirectFetches<T> {
   private readonly inFlight = new Map<string, Entry<T>>()
-  private readonly onFailed: (key: string, failure: FetchFailure) => void
-
-  // onFailed runs once per failed fetch, except when aborted because all callers left.
-  constructor(onFailed: (key: string, failure: FetchFailure) => void) {
-    this.onFailed = onFailed
-  }
 
   // Joins an active fetch or starts one; rejects only when signal aborts first.
   async run(key: string, signal: AbortSignal | undefined, start: () => BoundedFetch<T>) {
@@ -34,11 +28,7 @@ export class DirectFetches<T> {
   private open(key: string, start: () => BoundedFetch<T>) {
     const entry: Entry<T> = { fetch: start(), callers: 0 }
     this.inFlight.set(key, entry)
-    void entry.fetch.result.then((outcome) => {
-      if (entry.callers === 0) return
-      this.remove(key, entry)
-      if (outcome.status !== 'resolved') this.onFailed(key, outcome)
-    })
+    void entry.fetch.result.then(() => this.remove(key, entry))
     return entry
   }
 
