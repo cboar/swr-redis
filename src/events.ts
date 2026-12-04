@@ -1,11 +1,6 @@
-import { SwrRedisError, type SwrTimeoutError } from './errors.ts'
-import type {
-  SwrErrorEvent,
-  SwrErrorReason,
-  SwrEvent,
-  SwrFailureStrategy,
-  SwrNonEmptyKeys,
-} from './types.ts'
+import { SwrRedisError } from './errors.ts'
+import type { ResolvedClientOptions } from './options.ts'
+import type { SwrEvent } from './types.ts'
 
 export type Emit = (event: SwrEvent) => void
 
@@ -29,55 +24,23 @@ export function bindCacheEmitter(
   return (event) => emit({ ...event, cache: cacheName })
 }
 
-type ErrorEventFor<R, E = SwrErrorEvent> = E extends { reason: infer X }
-  ? R extends X
-    ? E
-    : never
-  : never
-type ErrorFields<R extends SwrErrorReason> = Omit<
-  ErrorEventFor<R>,
-  'type' | 'cache' | 'key' | 'reason' | 'severity'
->
-
-type FixedSeverityReason = Exclude<SwrErrorReason, 'timeout'>
-
-const ERROR_SEVERITY: { [R in FixedSeverityReason]: ErrorEventFor<R>['severity'] } = {
-  redis_error: 'error',
-  redis_error_fallback: 'warn',
-  fetch_cold_failure: 'error',
-  fatal: 'error',
-  stale_fallback: 'warn',
-  lock_release_failure: 'warn',
-  lock_renewal_failure: 'warn',
-  lock_lost: 'warn',
-  unreadable_entry: 'warn',
-}
-
-export function errorEvent<R extends FixedSeverityReason>(
-  reason: R,
-  key: string,
-  fields: ErrorFields<R>,
-): ErrorEventFor<R> {
-  const severity = ERROR_SEVERITY[reason]
-  return { type: 'error', reason, severity, key, ...fields } as ErrorEventFor<R>
-}
-
-export function timeoutEvent(err: SwrTimeoutError, servedStale: boolean): ErrorEventFor<'timeout'> {
-  const severity = servedStale ? 'warn' : 'error'
-  const { key, elapsedMs } = err
-  return { type: 'error', reason: 'timeout', severity, key, err, durationMs: elapsedMs }
-}
-
-export function reportRedisError(
-  keys: SwrNonEmptyKeys,
-  err: unknown,
-  strategy: SwrFailureStrategy,
+// Every failure is reported. Under 'protect-source' the caller also receives the returned error.
+export function reportRedisFailure(
+  failures: readonly RedisFailure[],
+  strategy: ResolvedClientOptions['failureStrategy'],
   emit: Emit | undefined,
 ) {
-  if (strategy === 'protect-source') {
-    emit?.(errorEvent('redis_error', keys[0], { keys, err }))
-    return new SwrRedisError(keys, err)
-  }
-  emit?.(errorEvent('redis_error_fallback', keys[0], { keys, err }))
-  return undefined
+  for (const { key, err } of failures) emit?.({ type: 'error', reason: 'redis', key, err })
+  const [first] = failures
+  if (!first || strategy === 'availability') return undefined
+  return new SwrRedisError(
+    first.key,
+    first.err,
+    failures.map((f) => f.key),
+  )
+}
+
+interface RedisFailure {
+  readonly key: string
+  readonly err: unknown
 }

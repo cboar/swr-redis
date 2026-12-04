@@ -4,6 +4,7 @@ import { SwrWriteBatch } from '../../src/index.ts'
 import { createRedisKeys } from '../../src/keys.ts'
 import type { TestContext } from 'node:test'
 import { connectNodeRedis, connectRedis, uniquePrefix } from '../helpers/redis.ts'
+import { busyAcquires } from '../helpers/acquire.ts'
 import { createTestClient } from '../helpers/client.ts'
 
 const clients = [
@@ -27,16 +28,7 @@ for (const [label, connect] of clients) {
       const redis = await connect(t, keyPrefix)
       if (!redis) return
 
-      const waiting = Promise.withResolvers<void>()
-      const swr = createTestClient({
-        redis,
-        prefix: swrPrefix,
-        ttl: 30,
-        pollInterval: 0.005,
-        onEvent: (event) => {
-          if (event.type === 'miss' && event.action === 'wait') waiting.resolve()
-        },
-      })
+      const swr = createTestClient({ redis, prefix: swrPrefix, ttl: 30, pollInterval: 0.005 })
       let fetches = 0
       const orders = swr.cache({
         key: (id: string) => `order${id}`,
@@ -81,8 +73,9 @@ for (const [label, connect] of clients) {
         key: 'polled',
         fetch: async () => assert.fail('waiter must not fetch'),
       })
+      const waiting = busyAcquires(redis)
       const pending = polled.get()
-      await waiting.promise
+      await waiting
       await polled.set(undefined, 'committed')
       assert.equal(await pending, 'committed')
 

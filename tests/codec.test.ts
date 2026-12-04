@@ -1,9 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { BSON, ObjectId } from 'bson'
-import { SwrNoCache, SwrWriteBatch, type SwrCodec, type SwrEvent } from '../src/index.ts'
+import {
+  SwrCacheError,
+  SwrNoCache,
+  SwrWriteBatch,
+  type SwrCodec,
+  type SwrEvent,
+} from '../src/index.ts'
 import { ENVELOPE_HEADER_SIZE, readEnvelopeHeader } from '../src/envelope.ts'
-import { bsonCodec, type BsonModule, type BsonTypeOptions } from '../src/codecs/bson.ts'
+import { bsonCodec, type BsonCodecOptions } from '../src/codecs/bson.ts'
 import { jsonCodec } from '../src/codecs/json.ts'
 import { msgpackrCodec } from '../src/codecs/msgpackr.ts'
 import { createRedisKeys } from '../src/keys.ts'
@@ -12,6 +18,7 @@ import { createFakeRedis } from './fake-redis.ts'
 import { decodeEnvelope, encodeEnvelope } from './helpers/envelope.ts'
 import { useRedisClock } from './helpers/clock.ts'
 import { createTestClient } from './helpers/client.ts'
+import { eventLabel } from './helpers/events.ts'
 import { interceptPoll } from './helpers/poll.ts'
 
 const mapCodec: SwrCodec<Map<string, number>> = {
@@ -114,9 +121,11 @@ test('JSON codec preserves top-level undefined through Redis and passes replacer
   )
 })
 
+type BsonTypeOptions = NonNullable<BsonCodecOptions['deserialize']>
+
 test('BSON codec takes type options from `from`, lets `deserialize` override them, and defaults to none', () => {
   let seen: BsonTypeOptions | undefined
-  const BSON: BsonModule = {
+  const BSON: BsonCodecOptions['BSON'] = {
     serialize: () => new Uint8Array(0),
     deserialize: (_bytes, options) => {
       seen = options
@@ -451,11 +460,11 @@ test('Synchronous decoder crossing deadlines keeps the pre-decode read admission
 })
 
 for (const [path, fault, expectedEvents] of [
-  ['initial read', 'decode', []],
-  ['cold poll', 'decode', ['miss:wait', 'wait:error']],
-  ['stale poll', 'decode', ['hit', 'wait:error', 'error']],
-  ['stale poll', 'decompression', ['hit', 'wait:error', 'error']],
-  ['stale poll', 'abort in decoder', ['hit', 'wait:cancelled']],
+  ['initial read', 'decode', ['error:unreadable', 'get:failed']],
+  ['cold poll', 'decode', ['error:unreadable', 'get:failed']],
+  ['stale poll', 'decode', ['error:unreadable', 'get:redis:stale']],
+  ['stale poll', 'decompression', ['error:unreadable', 'get:redis:stale']],
+  ['stale poll', 'abort in decoder', ['get:failed']],
 ] as const) {
   // A known format with a corrupt payload throws instead of refetching.
   test(`${path} handles ${fault} without fetching`, { timeout: 2000 }, async (t) => {
@@ -519,26 +528,15 @@ for (const [path, fault, expectedEvents] of [
       await assert.rejects(pending, (err) => err === cancellation)
     } else if (path === 'stale poll') {
       assert.equal(await pending, 'stale')
-      const fallback = events.at(-1)
-      assert.ok(fallback?.type === 'error' && fallback.reason === 'stale_fallback')
-      assert.equal(fallback.severity, 'warn')
-      assert.equal(fallback.key, key)
-      assert.equal(fallback.stage, 'read')
-      assert.ok(matchesFailure(fallback.err))
+      const [unreadable] = events
+      assert.ok(unreadable?.type === 'error' && unreadable.reason === 'unreadable')
+      assert.equal(unreadable.key, key)
+      assert.ok(matchesFailure(unreadable.err))
     } else {
       await assert.rejects(pending, matchesFailure)
     }
 
-    assert.deepEqual(
-      events.map((event) =>
-        event.type === 'wait'
-          ? `wait:${event.outcome}`
-          : event.type === 'miss'
-            ? `miss:${event.action}`
-            : event.type,
-      ),
-      expectedEvents,
-    )
+    assert.deepEqual(events.map(eventLabel), expectedEvents)
     // A subsequent initial read must still see the unreadable value in Redis.
     await assert.rejects(cache.get(), matchesFailure)
     assert.equal(fetches, 0)
@@ -555,7 +553,7 @@ const UNREADABLE_FORMATS: readonly [string, (buffer: Buffer) => void][] = [
 
 for (const [format, corrupt] of UNREADABLE_FORMATS) {
   test(
-    `An entry with ${format} reads as a miss on the first read and while waiting, warns, and is overwritten`,
+    `An entry with ${format} reads as a miss on the first read and while waiting, warns once per read, and is overwritten`,
     { timeout: 2000 },
     async (t) => {
       const redis = createFakeRedis(1000)
@@ -569,26 +567,20 @@ for (const [format, corrupt] of UNREADABLE_FORMATS) {
         expiresAtMs: 10_000,
       })
       corrupt(unreadable)
-      const events: string[] = []
+      const events: SwrEvent[] = []
       const cache = createTestClient({
         redis,
         pollInterval: 0.001,
-        onEvent: (event) =>
-          events.push(
-            event.type === 'error'
-              ? `${event.reason}:${event.severity}:${event.key}`
-              : event.type === 'miss'
-                ? `miss:${event.action}`
-                : event.type === 'wait'
-                  ? `wait:${event.outcome}`
-                  : event.type,
-          ),
+        onEvent: (event) => events.push(event),
       }).cache({ key: 'k', fetch: async () => 'fetched' })
 
       // A cold miss, not a stale hit; the commit replaces the entry in this reader's format.
       await redis.set(data('k'), unreadable)
       assert.equal(await cache.get(), 'fetched')
-      assert.deepEqual(events, ['unreadable_entry:warn:k', 'miss:fetch', 'refresh'])
+      assert.deepEqual(events.map(eventLabel), ['error:unreadable', 'fetch:miss:ok', 'get:fetch'])
+      const [warning] = events
+      assert.ok(warning?.type === 'error' && warning.err instanceof SwrCacheError)
+      assert.equal(warning.key, 'k')
       assert.equal(decodeEnvelope((await redis.getBuffer(data('k')))!).value, 'fetched')
 
       // A waiter skips the unreadable entry until the lock holder commits a readable one.
@@ -612,12 +604,8 @@ for (const [format, corrupt] of UNREADABLE_FORMATS) {
         return poll(...args)
       })
       assert.equal(await cache.get(), 'committed')
-      assert.deepEqual(events, [
-        'unreadable_entry:warn:k',
-        'miss:wait',
-        'unreadable_entry:warn:k',
-        'wait:resolved',
-      ])
+      // Polls skip the entry without reporting it again.
+      assert.deepEqual(events.map(eventLabel), ['error:unreadable', 'get:redis'])
     },
   )
 }

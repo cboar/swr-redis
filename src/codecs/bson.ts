@@ -9,9 +9,9 @@ const TYPE_OPTIONS = [
   'bsonRegExp',
 ] as const
 
-export type BsonTypeOptions = { [K in (typeof TYPE_OPTIONS)[number]]?: boolean }
+type BsonTypeOptions = { [K in (typeof TYPE_OPTIONS)[number]]?: boolean }
 
-export interface BsonModule {
+interface BsonModule {
   serialize(document: { v: unknown }): Uint8Array
   deserialize(bytes: Uint8Array, options: BsonTypeOptions): Record<string, unknown>
 }

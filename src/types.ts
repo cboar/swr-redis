@@ -1,27 +1,5 @@
-import type { SwrTimeoutError } from './errors.ts'
 import type { SwrIoredisClient, SwrNodeRedisClient } from './redis.ts'
 import type { SwrNoCache, SwrWriteBatch } from './wrappers.ts'
-
-/**
- * What happens when no `waitUntil` hook is present:
- * - `'server'`: Work may continue after `get()` returns, so a lock winner holding stale data can
- *   return it while its refresh runs.
- * - `'serverless'`: Work may freeze once the response is sent, so a lock winner holding stale
- *   data waits for its refresh, bounded by `fetchTimeout`.
- */
-export type SwrRuntime = 'server' | 'serverless'
-
-/** Deadline reported by a `SwrTimeoutError`: the waiting limit, or `fetchTimeout`. */
-export type SwrTimeoutPhase = 'wait' | 'fetch'
-
-/**
- * Behavior when Redis fails and no stale value can be served. Both strategies return an
- * unexpired stale value when one is available.
- * - `'availability'`: Fetch from source without caching, sharing one fetch per key within a cache
- *   instance; report failed `set`/`invalidate` calls via `onEvent`.
- * - `'protect-source'`: Reject on pre-fetch Redis errors and failed explicit writes or invalidations.
- */
-export type SwrFailureStrategy = 'availability' | 'protect-source'
 
 /**
  * Serializes cached values.
@@ -37,38 +15,6 @@ export interface SwrCodec<T = unknown> {
 export interface SwrGenericCodec {
   encode: (value: unknown) => Uint8Array
   decode: <T = unknown>(bytes: Uint8Array) => T
-}
-
-/**
- * How values reach callers:
- * - `'decoded'`: every value has been through the codec, so fetches, memory hits, and Redis hits
- *   return the same types. Memory hits share one object.
- * - `'original'`: fetches and memory hits return the fetched object itself. Fastest, but types can
- *   differ on a Redis hit.
- */
-export type SwrValueMode = 'decoded' | 'original'
-
-/**
- * zlib compression settings for Redis payloads:
- * - `true` / `undefined`: Compress payloads of at least 256 bytes at level 1.
- * - `false`: Disable compression.
- * - `{ level?, minBytes? }`: Custom zlib settings.
- */
-export type SwrCompressionOption =
-  | boolean
-  | {
-      /** zlib compression level (`0` = none, `1` = fastest, `9` = smallest). Default: `1`. */
-      level?: number
-      /** Minimum encoded payload size in bytes to compress. Default: `256`. */
-      minBytes?: number
-    }
-
-/** Configuration for the process-local in-memory LRU cache (serves fresh entries only). */
-export interface SwrMemoryOptions {
-  /** Maximum entries in the LRU cache. Default: `1000`. */
-  maxEntries?: number
-  /** Maximum retention in seconds from the original write, capped by the entry's fresh `ttl`. Default: entry fresh `ttl`. */
-  maxTtl?: number
 }
 
 export interface SwrTtlInput<T = unknown, Context = void> {
@@ -96,8 +42,16 @@ export interface SwrSharedOptions {
    * window), or a callback. Default: `({ ttl }) => ttl * 4`.
    */
   stale?: SwrStaleOption<unknown, unknown>
-  /** Behavior on Redis errors when no stale value is available. Default: `'availability'`. */
-  failureStrategy?: SwrFailureStrategy
+  /**
+   * Behavior when Redis fails and no stale value can be served. Both strategies return an
+   * unexpired stale value when one is available. Default: `'availability'`.
+   * - `'availability'`: Fetch from source without caching, sharing one fetch per key within a cache
+   *   instance. Failed `set`/`invalidate` calls resolve.
+   * - `'protect-source'`: Reject on pre-fetch Redis errors and failed explicit writes or invalidations.
+   *
+   * Both strategies report each Redis failure as an `error` event.
+   */
+  failureStrategy?: 'availability' | 'protect-source'
   /**
    * Limit in seconds for each source call, including background refreshes. On expiry the fetch's
    * `signal` aborts and a late result is discarded. Also bounds how long a caller waits while
@@ -111,8 +65,20 @@ export interface SwrSharedOptions {
   staleWait?: number
   /** Seconds a key rests after a fetch fails or times out (`0` disables). Default: `1`. */
   failureCooldown?: number
-  /** zlib compression settings for Redis payloads. Default: `{ level: 1, minBytes: 256 }`. */
-  compression?: SwrCompressionOption
+  /**
+   * zlib compression settings for Redis payloads:
+   * - `true` / `undefined`: Compress payloads of at least 256 bytes at level 1.
+   * - `false`: Disable compression.
+   * - `{ level?, minBytes? }`: Custom zlib settings.
+   */
+  compression?:
+    | boolean
+    | {
+        /** zlib compression level (`0` = none, `1` = fastest, `9` = smallest). Default: `1`. */
+        level?: number
+        /** Minimum encoded payload size in bytes to compress. Default: `256`. */
+        minBytes?: number
+      }
   /** Fetch lock TTL in seconds, renewed while `fetch` runs. Controls how quickly a crashed fetcher is detected. Default: `3`. */
   lockTtl?: number
   /** Base interval in seconds between poll checks while waiting (plus up to 30% jitter). Default: `0.08`. */
@@ -129,17 +95,36 @@ export interface SwrClientOptions extends SwrSharedOptions {
   redis: SwrIoredisClient | SwrNodeRedisClient
   /** Namespace prefix isolating every Redis key written by this client. Default: `'default'`. */
   prefix?: string
-  /** Whether work may outlive a response when no `waitUntil` hook is present. Default: `'server'`. */
-  runtime?: SwrRuntime
-  /** Process-local in-memory LRU cache shared across caches on this client (`true` uses default options). Default: `false`. */
-  memory?: boolean | SwrMemoryOptions
+  /**
+   * What happens when no `waitUntil` hook is present. Default: `'server'`.
+   * - `'server'`: Work may continue after `get()` returns, so a lock winner holding stale data can
+   *   return it while its refresh runs.
+   * - `'serverless'`: Work may freeze once the response is sent, so a lock winner holding stale
+   *   data waits for its refresh, bounded by `fetchTimeout`.
+   */
+  runtime?: 'server' | 'serverless'
+  /**
+   * Process-local in-memory LRU cache shared across caches on this client (`true` uses default
+   * options). Serves fresh entries only. Default: `false`.
+   */
+  memory?:
+    | boolean
+    | {
+        /** Maximum entries in the LRU cache. Default: `1000`. */
+        maxEntries?: number
+        /** Maximum retention in seconds from the original write, capped by the entry's fresh `ttl`. Default: entry fresh `ttl`. */
+        maxTtl?: number
+      }
   /** Serializer for every cache on this client. Import one from `swr-redis/codecs/*`. */
   codec: SwrCodec<unknown>
   /**
-   * How values reach callers (see `SwrValueMode`). Client-wide because caches share memory.
-   * Default: `'decoded'`.
+   * How values reach callers. Client-wide because caches share memory. Default: `'decoded'`.
+   * - `'decoded'`: every value has been through the codec, so fetches, memory hits, and Redis hits
+   *   return the same types. Memory hits share one object.
+   * - `'original'`: fetches and memory hits return the fetched object itself. Fastest, but types can
+   *   differ on a Redis hit.
    */
-  valueMode?: SwrValueMode
+  valueMode?: 'decoded' | 'original'
   /** Telemetry callback for client and cache events. Errors thrown or rejected by this callback are ignored. */
   onEvent?: (event: SwrEvent) => void
   /**
@@ -263,8 +248,9 @@ export interface SwrCache<T = unknown, Context = void> {
   getWithMeta: (context: Context, options?: SwrGetOptions) => Promise<SwrGetResult<T>>
   /**
    * Writes `value` to Redis, then updates the client's memory cache (stores when enabled for this
-   * cache, or evicts when `memory: false`). Evicts from memory on Redis failure; `'availability'`
-   * emits a warning event and resolves, while `'protect-source'` throws `SwrRedisError`.
+   * cache, or evicts when `memory: false`). On Redis failure, evicts from memory and emits an
+   * `error` event, then resolves under `'availability'` or throws `SwrRedisError` under
+   * `'protect-source'`.
    */
   set: (context: Context, value: T) => Promise<void>
   invalidate: (context: Context) => Promise<void>
@@ -288,57 +274,34 @@ export interface SwrClient {
   drain: () => Promise<void>
 }
 
-export type SwrNonEmptyKeys = readonly [string, ...string[]]
-
-export type SwrErrorEvent = { type: 'error'; cache?: string; key?: string } & (
-  | { reason: 'redis_error'; severity: 'error'; keys: readonly string[]; err: unknown }
-  | { reason: 'redis_error_fallback'; severity: 'warn'; keys: readonly string[]; err: unknown }
-  | { reason: 'fetch_cold_failure' | 'fatal'; severity: 'error'; err: unknown }
+/**
+ * Telemetry event. New event types and union members may be added, so handlers need a `default`
+ * branch.
+ * - `get`: the caller's outcome and end-to-end latency, one per `get` or `getWithMeta` call.
+ * - `fetch`: one source call, when it settles, whether or not a caller is still attached.
+ *   `trigger` is `'stale'` when usable stale data remained, and `direct` marks an uncached fetch
+ *   after a Redis failure. `durationMs` includes encoding the result, and encode or validation
+ *   errors count as failures.
+ * - `error`: a cache-layer failure, whether the cache recovered or the failure reached the caller,
+ *   so a failed call can report the same failure here and on its `get` event.
+ */
+export type SwrEvent = { cache?: string; key: string } & (
   | {
-      reason: 'stale_fallback'
-      severity: 'warn'
-      stage: 'redis' | 'read' | 'refresh'
-      err: unknown
-    }
-  | {
-      reason: 'lock_release_failure' | 'lock_renewal_failure'
-      severity: 'warn'
-      err: unknown
-    }
-  | { reason: 'timeout'; severity: 'warn' | 'error'; err: SwrTimeoutError; durationMs: number }
-  | { reason: 'lock_lost'; severity: 'warn'; durationMs: number }
-  | { reason: 'unreadable_entry'; severity: 'warn' }
-)
-
-export type SwrErrorReason = SwrErrorEvent['reason']
-
-export type SwrEvent =
-  | {
-      type: 'hit'
-      cache?: string
-      key: string
-      source: 'memory' | 'redis'
+      type: 'get'
+      durationMs: number
+      ok: true
+      source: SwrGetResult<unknown>['source']
       stale: boolean
-      startedRevalidation: boolean
     }
+  | { type: 'get'; durationMs: number; ok: false; err: unknown }
+  | { type: 'fetch'; durationMs: number; trigger: 'miss' | 'stale'; direct: boolean; ok: true }
   | {
-      type: 'miss'
-      cache?: string
-      key: string
-      action: 'fetch' | 'wait'
-    }
-  | {
-      type: 'wait'
-      cache?: string
-      key: string
-      outcome: 'resolved' | 'lock_takeover' | 'timeout' | 'stale_fallback' | 'cancelled' | 'error'
+      type: 'fetch'
       durationMs: number
+      trigger: 'miss' | 'stale'
+      direct: boolean
+      ok: false
+      err: unknown
     }
-  | {
-      type: 'refresh'
-      cache?: string
-      key: string
-      trigger: 'cold_miss' | 'stale_revalidation' | 'lock_takeover'
-      durationMs: number
-    }
-  | SwrErrorEvent
+  | { type: 'error'; reason: 'redis' | 'unreadable' | 'lock_lost'; err?: unknown }
+)

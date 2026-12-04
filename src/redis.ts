@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
-import { SCRIPTS } from './lock.ts'
+import type { NonEmptyKeys } from './keys.ts'
+import { SCRIPTS, type Script } from './lock.ts'
 
 /** An ioredis 5/6 client: standalone, Sentinel, or Cluster. */
 export interface SwrIoredisClient {
@@ -52,32 +52,11 @@ interface NodeRedisCluster {
  */
 export type SwrNodeRedisClient = NodeRedisStandalone | NodeRedisSentinel | NodeRedisCluster
 
-export interface Script {
-  readonly name: string
-  readonly lua: string
-  readonly sha: string
-  readonly numberOfKeys: number
-}
-
-// `name` becomes an ioredis method on the caller's client, hence the prefix.
-export function defineScript(name: string, numberOfKeys: number, lua: string): Script {
-  return {
-    name: `swr${name}`,
-    numberOfKeys,
-    lua,
-    sha: createHash('sha1').update(lua).digest('hex'),
-  }
-}
-
 export interface RedisPort {
   get(key: string): Promise<Buffer | null>
   set(key: string, value: Buffer, ttlMs: number): Promise<unknown>
-  unlink(keys: readonly [string, ...string[]]): Promise<unknown>
-  run(
-    script: Script,
-    keys: readonly [string, ...string[]],
-    args: readonly (string | Buffer)[],
-  ): Promise<unknown>
+  unlink(keys: NonEmptyKeys): Promise<unknown>
+  run(script: Script, keys: NonEmptyKeys, args: readonly (string | Buffer)[]): Promise<unknown>
 }
 
 const registeredClients = new WeakSet<SwrIoredisClient>()

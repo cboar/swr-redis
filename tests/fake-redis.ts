@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { COOLDOWN_MARKER, SCRIPTS, type AcquireOutcome } from '../src/lock.ts'
-import type { RedisPort, Script, SwrIoredisClient, SwrNodeRedisClient } from '../src/redis.ts'
+import { COOLDOWN_MARKER, SCRIPTS, type AcquireOutcome, type Script } from '../src/lock.ts'
+import type { RedisPort, SwrIoredisClient, SwrNodeRedisClient } from '../src/redis.ts'
 
 // Captured before any test mocks Date.now with this fake's own clock (see useRedisClock).
 const realNow = Date.now

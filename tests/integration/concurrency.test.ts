@@ -4,9 +4,10 @@ import { COOLDOWN_MARKER } from '../../src/lock.ts'
 import { DEFAULTS } from '../../src/options.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { type SwrEvent } from '../../src/index.ts'
 import { encodeEnvelope } from '../helpers/envelope.ts'
+import { busyAcquires } from '../helpers/acquire.ts'
 import { createTestClient } from '../helpers/client.ts'
+import { recordEvents } from '../helpers/events.ts'
 
 const { data: toDataKey, lock: toLockKey } = createRedisKeys(DEFAULTS.prefix)
 
@@ -19,21 +20,11 @@ for (const [client, connect] of integrationClients) {
       if (!redis) return
       const testId = 'shared'
       let upstreamFetchCount = 0
-      let waiters = 0
-      const allWaiting = Promise.withResolvers<void>()
-      const options = {
-        redis,
-        ttl: 5,
-        stale: 25,
-        pollInterval: 0.015,
-        onEvent: (event: SwrEvent) => {
-          if (event.type === 'miss' && event.action === 'wait' && ++waiters === 49)
-            allWaiting.resolve()
-        },
-      }
+      let allWaiting: Promise<void> | undefined
+      const options = { redis, ttl: 5, stale: 25, pollInterval: 0.015 }
       const fetchValue = async (id: string) => {
         upstreamFetchCount++
-        await allWaiting.promise
+        await allWaiting
         return `data-for-${id}-fetch-${upstreamFetchCount}`
       }
 
@@ -45,6 +36,8 @@ for (const [client, connect] of integrationClients) {
         key: (id: string) => `stress:${id}`,
         fetch: fetchValue,
       })
+      // Both clients share the connection, so its replies count every waiter.
+      allWaiting = busyAcquires(redis, 49)
 
       const testKey = workerA.key(String(testId))
       const promises = Array.from({ length: 50 }, (_, index) =>
@@ -80,7 +73,7 @@ for (const [client, connect] of integrationClients) {
           await redis.set(toDataKey('cooling'), encodeEnvelope({ value: 'stale', ...timing }))
         }
         const failure = new Error('source down')
-        const waits: string[] = []
+        const { events, labels, onEvent } = recordEvents()
         // The stale phase never waits for expiry; the cold phase waits it out once.
         const cooldownMs = phase === 'cold' ? 1000 : 5000
         const options = {
@@ -88,9 +81,6 @@ for (const [client, connect] of integrationClients) {
           failureCooldown: cooldownMs / 1000,
           pollInterval: 0.015,
           staleWait: Infinity,
-          onEvent: (event: SwrEvent) => {
-            if (event.type === 'miss' && event.action === 'wait') waits.push(event.key)
-          },
         }
         const failingSwr = createTestClient(options)
         const failing = failingSwr.cache({
@@ -100,7 +90,7 @@ for (const [client, connect] of integrationClients) {
           },
         })
         let fetches = 0
-        const other = createTestClient(options).cache({
+        const other = createTestClient({ ...options, onEvent }).cache({
           key: 'cooling',
           fetch: async () => {
             fetches++
@@ -122,8 +112,11 @@ for (const [client, connect] of integrationClients) {
         )
 
         if (phase === 'cold') {
+          // The other process waits out the marker, then fetches as a cold caller.
           assert.equal(await other.get(), 'recovered')
-          assert.deepEqual(waits, ['cooling'])
+          assert.deepEqual(labels(), ['fetch:miss:ok', 'get:fetch'])
+          const get = events[1]
+          assert.ok(get?.type === 'get' && get.durationMs >= pttl / 2, 'waited out the marker')
           assert.equal(fetches, 1)
           assert.equal(await redis.get(lockKey), null)
         } else {

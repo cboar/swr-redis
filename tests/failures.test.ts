@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { SwrRedisError, SwrTimeoutError, type SwrCodec, type SwrEvent } from '../src/index.ts'
 import { COOLDOWN_MARKER } from '../src/lock.ts'
-import { failAcquire, interceptAcquire, type Acquire } from './helpers/acquire.ts'
+import { busyAcquires, failAcquire, interceptAcquire, type Acquire } from './helpers/acquire.ts'
 import { interceptPoll, pollReply } from './helpers/poll.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import { DEFAULTS } from '../src/options.ts'
@@ -13,6 +13,7 @@ import { encodeEnvelope } from './helpers/envelope.ts'
 import { tick, useRedisClock } from './helpers/clock.ts'
 import { memoryHarness } from './helpers/memory-harness.ts'
 import { createTestClient } from './helpers/client.ts'
+import { eventLabel } from './helpers/events.ts'
 
 const { data: toDataKey, lock: toLockKey } = createRedisKeys(DEFAULTS.prefix)
 
@@ -45,29 +46,21 @@ for (const swapFails of [false, true]) {
       await assert.rejects(cache.get(), (error) => error === failure)
       assert.equal(fetches, 1)
       if (!swapFails) assert.equal(await redis.get(toLockKey('cold-fail')), COOLDOWN_MARKER)
-      assert.deepEqual(
-        events.filter((event) => event.type === 'error'),
-        [
-          ...(swapFails
-            ? [
-                {
-                  type: 'error',
-                  key: 'cold-fail',
-                  reason: 'lock_release_failure',
-                  severity: 'warn',
-                  err: swapFailure,
-                },
-              ]
-            : []),
-          {
-            type: 'error',
-            key: 'cold-fail',
-            reason: 'fetch_cold_failure',
-            severity: 'error',
-            err: failure,
-          },
-        ],
-      )
+      assert.deepEqual(events.map(eventLabel), [
+        'fetch:miss:failed',
+        ...(swapFails ? ['error:redis'] : []),
+        'get:failed',
+      ])
+      if (swapFails) {
+        assert.deepEqual(events[1], {
+          type: 'error',
+          key: 'cold-fail',
+          reason: 'redis',
+          err: swapFailure,
+        })
+      }
+      const get = events.at(-1)
+      assert.ok(get?.type === 'get' && !get.ok && get.err === failure)
     },
   )
 }
@@ -122,11 +115,8 @@ test('Inline refresh propagates the fetch error when the snapshot expires during
   redis.advanceTime(1000)
   await assert.rejects(cache.get(), (err) => err === failure)
   assert.equal(fetches, 1)
-  // The refresh judges its own outcome when it settles, by which time no stale value is usable.
-  assert.deepEqual(
-    events.flatMap((e) => (e.type === 'error' ? [`${e.reason}:${e.severity}`] : [])),
-    ['fetch_cold_failure:error'],
-  )
+  // The refresh started with usable stale data, but none is left when it fails.
+  assert.deepEqual(events.map(eventLabel), ['fetch:stale:failed', 'get:failed'])
 })
 
 for (const stage of ['acquire', 'poll'] as const) {
@@ -195,18 +185,12 @@ for (const failure of ['read', 'acquire', 'poll'] as const) {
           )
         assert.equal(fetches, failureStrategy === 'availability' ? 1 : 0)
         assert.deepEqual(
-          events.filter((event) => event.type === 'error'),
-          [
-            {
-              type: 'error',
-              key: 'redis-failure',
-              keys: ['redis-failure'],
-              err,
-              reason: failureStrategy === 'availability' ? 'redis_error_fallback' : 'redis_error',
-              severity: failureStrategy === 'availability' ? 'warn' : 'error',
-            },
-          ],
+          events.map(eventLabel),
+          failureStrategy === 'availability'
+            ? ['error:redis', 'fetch:miss:direct:ok', 'get:direct']
+            : ['error:redis', 'get:failed'],
         )
+        assert.deepEqual(events[0], { type: 'error', key: 'redis-failure', reason: 'redis', err })
       },
     )
   }
@@ -258,22 +242,11 @@ for (const failureStrategy of ['availability', 'protect-source'] as const) {
         assert.equal(fetches, 0)
         assert.equal(await redis.get(toLockKey('stale-failure')), polling ? 'owner' : null)
         if (polling) assert.equal(acquireCalls, 1)
-        assert.deepEqual(
-          events.map((e) =>
-            e.type === 'hit'
-              ? `hit:${e.stale}:${e.startedRevalidation}`
-              : e.type === 'wait'
-                ? `wait:${e.outcome}`
-                : e.type,
-          ),
-          polling ? ['hit:true:false', 'wait:error', 'error'] : ['hit:true:false', 'error'],
-        )
-        assert.deepEqual(events.at(-1), {
+        assert.deepEqual(events.map(eventLabel), ['error:redis', 'get:redis:stale'])
+        assert.deepEqual(events[0], {
           type: 'error',
-          reason: 'stale_fallback',
-          severity: 'warn',
+          reason: 'redis',
           key: 'stale-failure',
-          stage: 'redis',
           err: failure,
         })
       },
@@ -354,7 +327,7 @@ test(
   },
 )
 
-test('A throwing isFatal in a background refresh reports fatal without rejecting the tracked refresh', async (t) => {
+test('A throwing isFatal in a background refresh does not reject the tracked refresh', async (t) => {
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
   const failure = new Error('classification failed')
@@ -384,18 +357,7 @@ test('A throwing isFatal in a background refresh reports fatal without rejecting
   await tracked
   await swr.drain()
   assert.equal(await redis.get(toLockKey('bg-reject-inflight')), COOLDOWN_MARKER)
-  assert.deepEqual(
-    events.filter((e) => e.type === 'error'),
-    [
-      {
-        type: 'error',
-        reason: 'fatal',
-        severity: 'error',
-        key: 'bg-reject-inflight',
-        err: failure,
-      },
-    ],
-  )
+  assert.deepEqual(events.map(eventLabel).sort(), ['fetch:stale:failed', 'get:redis:stale'])
 })
 
 for (const memory of ['cold', 'warm'] as const) {
@@ -404,11 +366,17 @@ for (const memory of ['cold', 'warm'] as const) {
     { timeout: 5000 },
     async () => {
       const redis = createFakeRedis()
-      const cache = createTestClient({ redis, memory: true }).cache({
+      const events: SwrEvent[] = []
+      const cache = createTestClient({
+        redis,
+        memory: true,
+        onEvent: (event) => events.push(event),
+      }).cache({
         key: 'pre-abort',
         fetch: async () => 'cached',
       })
       if (memory === 'warm') assert.equal(await cache.get(), 'cached')
+      events.length = 0
       let reads = 0
       const scripts = redis.evalCallCount
       redis.getBuffer = async () => {
@@ -422,14 +390,19 @@ for (const memory of ['cold', 'warm'] as const) {
       )
       assert.equal(reads, 0)
       assert.equal(redis.evalCallCount, scripts)
+      assert.deepEqual(events.map(eventLabel), ['get:failed'])
+      assert.equal(events[0]?.type === 'get' && !events[0].ok && events[0].err, reason)
     },
   )
 }
 
-// The refresh reports its own outcome once, whether or not its caller is still attached.
+// The fetch reports its own outcome once, whether or not its caller is still attached.
 const DETACHED_EVENTS = {
-  cold: { resolves: ['miss', 'refresh'], rejects: ['miss', 'fetch_cold_failure:error'] },
-  stale: { resolves: ['hit', 'refresh'], rejects: ['hit', 'stale_fallback:warn'] },
+  cold: { resolves: ['get:failed', 'fetch:miss:ok'], rejects: ['get:failed', 'fetch:miss:failed'] },
+  stale: {
+    resolves: ['get:failed', 'fetch:stale:ok'],
+    rejects: ['get:failed', 'fetch:stale:failed'],
+  },
 }
 
 for (const phase of ['cold', 'stale'] as const) {
@@ -478,10 +451,7 @@ for (const phase of ['cold', 'stale'] as const) {
 
         release.resolve()
         await swr.drain()
-        assert.deepEqual(
-          events.map((e) => (e.type === 'error' ? `${e.reason}:${e.severity}` : e.type)),
-          DETACHED_EVENTS[phase][outcome],
-        )
+        assert.deepEqual(events.map(eventLabel), DETACHED_EVENTS[phase][outcome])
         assert.equal(
           await redis.get(toLockKey('inline-abort')),
           outcome === 'resolves' ? null : COOLDOWN_MARKER,
@@ -500,21 +470,13 @@ for (const phase of ['cold', 'stale'] as const) {
     async (t) => {
       const redis = createFakeRedis(1000)
       useRedisClock(t, redis)
-      const waiting = Promise.withResolvers<void>()
+      const waiting = busyAcquires(redis)
       const events: SwrEvent[] = []
       const cache = createTestClient({
         redis,
         staleWait: 10,
         pollInterval: 0.001,
-        onEvent: (event) => {
-          events.push(event)
-          if (
-            (event.type === 'miss' && event.action === 'wait') ||
-            (event.type === 'hit' && event.stale && !event.startedRevalidation)
-          ) {
-            waiting.resolve()
-          }
-        },
+        onEvent: (event) => events.push(event),
       }).cache<string>({
         key: 'poll-abort',
         ttl: 1,
@@ -527,15 +489,12 @@ for (const phase of ['cold', 'stale'] as const) {
       await redis.set(toLockKey('poll-abort'), 'other-owner', 'PX', 5000)
       const controller = new AbortController()
       const pending = cache.get(undefined, { signal: controller.signal })
-      await waiting.promise
+      await waiting
       const reason = new Error('stop waiting')
       controller.abort(reason)
       await assert.rejects(pending, (error) => error === reason)
       assert.equal(await redis.get(toLockKey('poll-abort')), 'other-owner')
-      assert.deepEqual(
-        events.map((event) => (event.type === 'wait' ? event.outcome : event.type)),
-        [phase === 'cold' ? 'miss' : 'hit', 'cancelled'],
-      )
+      assert.deepEqual(events.map(eventLabel), ['get:failed'])
     },
   )
 }
@@ -611,10 +570,7 @@ for (const [phase, pollOutcome] of [
       await assert.rejects(pending, (err) => err === reason)
       assert.equal(acquireCalls, 1, 'only the initial acquire ran')
       assert.equal(dataReads, 1, 'only the initial read ran')
-      assert.deepEqual(
-        events.map((event) => (event.type === 'wait' ? `wait:${event.outcome}` : event.type)),
-        [phase === 'cold' ? 'miss' : 'hit', 'wait:cancelled'],
-      )
+      assert.deepEqual(events.map(eventLabel), ['get:failed'])
     },
   )
 }
@@ -730,7 +686,7 @@ for (const readOutcome of ['fresh', 'redis_error'] as const) {
 
       await assert.rejects(pending, (err) => err === reason)
       assert.equal(acquireCalls, 0)
-      assert.deepEqual(events, [])
+      assert.deepEqual(events.map(eventLabel), ['get:failed'])
     },
   )
 }
@@ -798,7 +754,7 @@ for (const [phase, acquireOutcome] of [
       await assert.rejects(pending, (err) => err === reason)
       assert.equal(waitUntilCalls, 1, 'only the release is handed to waitUntil')
       await swr.drain()
-      assert.deepEqual(events, [])
+      assert.deepEqual(events.map(eventLabel), ['get:failed'])
       assert.equal(fetches, 0)
       assert.equal(await redis.get(toLockKey(key)), null)
     },
@@ -806,7 +762,7 @@ for (const [phase, acquireOutcome] of [
 }
 
 test(
-  'AbortSignal: release failure on aborted initial lock.acquire preserves abort reason and emits only lock_release_failure',
+  'AbortSignal: release failure on aborted initial lock.acquire preserves abort reason and reports a Redis error',
   { timeout: 2000 },
   async (t) => {
     const redis = createFakeRedis(1000)
@@ -846,11 +802,9 @@ test(
 
     await assert.rejects(pending, (err) => err === reason)
     await swr.drain()
-    assert.equal(events.length, 1)
-    const [event] = events
-    assert.ok(event?.type === 'error')
-    assert.equal(event.reason, 'lock_release_failure')
-    assert.equal(event.err, releaseErr)
+    assert.deepEqual(events.map(eventLabel).sort(), ['error:redis', 'get:failed'])
+    const event = events.find((e) => e.type === 'error')
+    assert.equal(event?.err, releaseErr)
   },
 )
 
@@ -895,49 +849,6 @@ for (const failureStrategy of ['availability', 'protect-source'] as const) {
     },
   )
 }
-
-test(
-  'AbortSignal: an onEvent abort after lock acquisition skips the fetch and releases the lock',
-  { timeout: 2000 },
-  async (t) => {
-    const redis = createFakeRedis(1000)
-    useRedisClock(t, redis)
-    const controller = new AbortController()
-    const reason = new Error('cancelled before fetch')
-    const cache = createTestClient({
-      redis,
-      onEvent: (e) => e.type === 'miss' && e.action === 'fetch' && controller.abort(reason),
-    }).cache({ key: 'pre-fetch-abort', fetch: async () => assert.fail('fetch must not run') })
-    await assert.rejects(
-      cache.get(undefined, { signal: controller.signal }),
-      (err) => err === reason,
-    )
-    assert.equal(await redis.get(toLockKey('pre-fetch-abort')), null)
-  },
-)
-
-test(
-  'AbortSignal: an onEvent abort before the direct fallback fetch skips the fetch',
-  { timeout: 2000 },
-  async () => {
-    const redis = createFakeRedis()
-    redis.getBuffer = async () => {
-      throw new Error('Redis down')
-    }
-    const controller = new AbortController()
-    const reason = new Error('cancelled before direct fetch')
-    const cache = createTestClient({
-      redis,
-      failureStrategy: 'availability',
-      onEvent: (e) =>
-        e.type === 'error' && e.reason === 'redis_error_fallback' && controller.abort(reason),
-    }).cache({ key: 'pre-direct-abort', fetch: async () => assert.fail('fetch must not run') })
-    await assert.rejects(
-      cache.get(undefined, { signal: controller.signal }),
-      (err) => err === reason,
-    )
-  },
-)
 
 for (const phase of ['cold', 'stale'] as const) {
   test(`fetchTimeout: a hung ${phase} fetch is aborted, the key cools down, and the late result is discarded`, async (t) => {
@@ -986,10 +897,12 @@ for (const phase of ['cold', 'stale'] as const) {
     assert.deepEqual(await redis.getBuffer(toDataKey('hung')), before)
     assert.equal(await redis.get(toLockKey('hung')), COOLDOWN_MARKER)
     assert.equal(memory.entryCount, 0)
-    // Serving stale data downgrades the timeout to a warning.
+    // Only a call without stale data fails with the fetch.
     assert.deepEqual(
-      events.flatMap((e) => (e.type === 'error' ? [`${e.reason}:${e.severity}`] : [])),
-      [`timeout:${phase === 'cold' ? 'error' : 'warn'}`],
+      events.map(eventLabel),
+      phase === 'cold'
+        ? ['fetch:miss:failed', 'get:failed']
+        : ['fetch:stale:failed', 'get:redis:stale'],
     )
   })
 }
@@ -1077,10 +990,7 @@ for (const write of ['set', 'invalidate'] as const) {
     await assert.rejects(pending, (err) => err === failure)
     assert.equal(await swapReply, '0')
     assert.equal(await redis.get(toLockKey('swap-race')), null)
-    assert.deepEqual(
-      events.flatMap((e) => (e.type === 'error' ? [e.reason] : [])),
-      ['fetch_cold_failure'],
-    )
+    assert.deepEqual(events.map(eventLabel), ['fetch:miss:failed', 'get:failed'])
     assert.equal(await cache.get(), write === 'set' ? 'explicit' : 'fixed')
     assert.equal(fetches, write === 'set' ? 1 : 2)
   })
@@ -1148,19 +1058,10 @@ for (const outcome of ['resolves', 'rejects', 'times out'] as const) {
     }
     assert.equal(a2, a1, 'callers of one key share the same result')
     assert.notEqual(otherA, a1, 'cache instances never share a fetch')
-    const failureEvent = {
-      resolves: [],
-      rejects: ['fetch_cold_failure:error'],
-      'times out': ['timeout:error'],
-    }
     assert.deepEqual(
-      events.flatMap((e) =>
-        e.type === 'error' && e.reason !== 'redis_error_fallback'
-          ? [`${e.reason}:${e.severity}`]
-          : [],
-      ),
-      Array(3).fill(failureEvent[outcome]).flat(),
-      'one failure event per fetch, not per caller',
+      events.filter((e) => e.type === 'fetch').map(eventLabel),
+      Array(3).fill(`fetch:miss:direct:${outcome === 'resolves' ? 'ok' : 'failed'}`),
+      'one fetch event per fetch, not per caller',
     )
   })
 }
@@ -1202,7 +1103,43 @@ test('Direct fallback: a fetch that resolves after every caller left skips the c
   assert.equal(codecCalls, 0)
 })
 
-test('Direct fallback: the last caller leaving aborts the fetch, and its late failure is not reported and leaves the replacement shared', async (t) => {
+test('Direct fallback: an abandoned fetch that ignores its signal and never settles still reports one fetch timeout', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const redis = createFakeRedis()
+  redis.getBuffer = async () => {
+    throw new Error('Redis down')
+  }
+  const events: SwrEvent[] = []
+  let fetches = 0
+  const cache = createTestClient({
+    redis,
+    fetchTimeout: 5,
+    onEvent: (event) => events.push(event),
+  }).cache({
+    key: 'direct-hang',
+    fetch: () => {
+      fetches++
+      return new Promise<string>(() => {})
+    },
+  })
+  const controller = new AbortController()
+  const pending = cache.get(undefined, { signal: controller.signal })
+  await setImmediate()
+  assert.equal(fetches, 1)
+  controller.abort(new Error('left'))
+  await assert.rejects(pending, { message: 'left' })
+  assert.deepEqual(events.map(eventLabel), ['error:redis', 'get:failed'])
+
+  t.mock.timers.tick(5000)
+  await setImmediate()
+  const fetchEvents = events.filter((e) => e.type === 'fetch')
+  assert.deepEqual(fetchEvents.map(eventLabel), ['fetch:miss:direct:failed'])
+  assert.ok(
+    fetchEvents[0] && 'err' in fetchEvents[0] && fetchEvents[0].err instanceof SwrTimeoutError,
+  )
+})
+
+test('Direct fallback: the last caller leaving aborts the fetch, whose late failure is still reported and leaves the replacement shared', async (t) => {
   const redis = createFakeRedis(1000)
   useRedisClock(t, redis)
   redis.getBuffer = async () => {
@@ -1252,8 +1189,8 @@ test('Direct fallback: the last caller leaving aborts the fetch, and its late fa
     await Promise.all([replacement, joined]),
     Array(2).fill({ value: 'replacement', source: 'direct' }),
   )
-  assert.deepEqual(
-    events.flatMap((e) => (e.type === 'error' && e.reason !== 'redis_error_fallback' ? [e] : [])),
-    [],
-  )
+  assert.deepEqual(events.filter((e) => e.type === 'fetch').map(eventLabel), [
+    'fetch:miss:direct:failed',
+    'fetch:miss:direct:ok',
+  ])
 })

@@ -93,7 +93,9 @@ assert.equal(await doubleCache.get(21), 42)
 assert.equal(await doubleCache.get(21), 42)
 assert.equal(calls, 3)
 assert.deepEqual(ttlInputs, [{ context: 21, key: 'double:21', value: 42 }])
-assert.ok(events.some((e) => e.type === 'hit' && e.cache === 'doubles' && e.source === 'memory'))
+assert.ok(
+  events.some((e) => e.type === 'get' && e.ok && e.cache === 'doubles' && e.source === 'memory'),
+)
 
 // Exercise root SwrWriteBatch from packed tarball
 let batchFetches = 0

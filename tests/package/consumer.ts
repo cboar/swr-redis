@@ -8,11 +8,8 @@ import {
   type SwrGenericCodec,
   type SwrCodec,
   type SwrEvent,
+  type SwrClientOptions,
   type SwrFetchResult,
-  type SwrRuntime,
-  type SwrTimeoutPhase,
-  type SwrValueMode,
-  type SwrWriteBatchInput,
 } from 'swr-redis'
 import { bsonCodec } from 'swr-redis/codecs/bson'
 import { jsonCodec } from 'swr-redis/codecs/json'
@@ -23,9 +20,8 @@ import { createSwrPaginatedCache, type SwrPaginatedPage } from 'swr-redis/pagina
 import { Cluster, Redis } from 'ioredis'
 
 const redis = new Redis({ lazyConnect: true })
-const runtime: SwrRuntime = 'serverless'
-const phase: SwrTimeoutPhase = 'wait'
-const valueMode: SwrValueMode = 'decoded'
+const runtime: SwrClientOptions['runtime'] = 'serverless'
+const valueMode: SwrClientOptions['valueMode'] = 'decoded'
 const codec: SwrGenericCodec = v8Codec()
 const swr = createSwrClient({
   redis,
@@ -37,7 +33,7 @@ const swr = createSwrClient({
   failureCooldown: 0,
   compression: { level: 1, minBytes: 256 },
   onEvent: (event: SwrEvent) => {
-    void event.type
+    if (event.type === 'get' && event.ok) void event.source
   },
 })
 createSwrClient({ redis: new Cluster([], { lazyConnect: true }), codec })
@@ -94,14 +90,12 @@ const strCodec: SwrCodec<string> = {
 }
 const batchWrite: SwrCacheWrite = { key: 'batch:count', value: 1, ttl: 30 }
 const labelWrite: SwrCacheWrite = { key: 'batch:label', value: 'heading', codec: strCodec }
-const batchInput: SwrWriteBatchInput<string> = {
-  primary: 'p0',
-  secondary: [batchWrite, labelWrite],
-}
 const batchCache = swr.cache({
   key: (q: { page: number }) => `batch:${q.page}`,
   fetch: async (q): Promise<SwrFetchResult<string>> =>
-    q.page === 0 ? new SwrWriteBatch(batchInput) : `p${q.page}`,
+    q.page === 0
+      ? new SwrWriteBatch({ primary: 'p0', secondary: [batchWrite, labelWrite] })
+      : `p${q.page}`,
 })
 const batchRes: Promise<string> = batchCache.get({ page: 0 })
 // @ts-expect-error Published declarations keep SwrNoCache nominal against plain { value } objects.
@@ -117,8 +111,6 @@ userCache.get(21)
 userCache.get('1', { memory: true })
 // @ts-expect-error Client-level ttl must remain numeric.
 createSwrClient({ redis, codec, ttl: () => 5 })
-// @ts-expect-error The clock is not an option.
-createSwrClient({ redis, codec, now: () => 0 })
 // @ts-expect-error Narrow value codec cannot be used as universal client codec.
 createSwrClient({ redis, codec: strCodec })
 
@@ -137,7 +129,6 @@ const pageRes: Promise<SwrPaginatedPage<{ id: string }>> = paginated.get({ page:
 const builtInCodecs: SwrGenericCodec[] = [msgpackrCodec(), bsonCodec({ BSON }), jsonCodec()]
 
 void metaCheck
-void phase
 void res
 void setRes
 void user

@@ -98,17 +98,18 @@ behaves when Redis fails and no stale value can be served:
 - **`'availability'`** (default) fetches directly from the source without
   caching the result (returned with `source: 'direct'` from `getWithMeta()`),
   sharing one in-flight fetch per key within each cache instance (aborted if
-  every attached caller leaves). Failed explicit writes and invalidations are
-  reported through `onEvent`.
+  every attached caller leaves). Failed explicit writes and invalidations
+  resolve.
 - **`'protect-source'`** rejects with `SwrRedisError`, as well as rejecting
   failed explicit writes and invalidations. See
   [typed errors](/swr-redis/observability/#errors).
 
+Both strategies report each Redis failure as an `error` event.
+
 Waiting timeouts while Redis is healthy never fall back to direct fetches under
 either strategy. Callers receive stale data if available, or `SwrTimeoutError`.
 Under either strategy, if a refresh or wait fails, an unexpired stale value is
-returned (emitting `stale_fallback`, or `timeout` when a refresh hits
-`fetchTimeout`; a wait that times out and returns stale emits neither). If the
+returned (a failed refresh still reports its failed `fetch` event). If the
 value expires mid-wait or mid-refresh, the call falls back to the cold-miss or
 error path. Cancellation and
 [fatal fetch errors](/swr-redis/observability/#mark-fatal-fetch-errors) still
@@ -119,7 +120,7 @@ receives the fetched value and `onEvent` reports the failure.
 
 Entries written in an unknown or unsupported format are treated as misses on
 every read path (never served stale): a caller takes the lock, refetches, and
-overwrites the entry while emitting an `unreadable_entry` warning.
+overwrites the entry while emitting an `unreadable` event.
 
 ## Write ordering
 

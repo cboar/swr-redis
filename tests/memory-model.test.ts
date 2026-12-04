@@ -16,6 +16,7 @@ import { DEFAULTS, resolveClientOptions } from '../src/options.ts'
 import { SwrWriteBatch } from '../src/wrappers.ts'
 import { createFakeRedis } from './fake-redis.ts'
 import { decodeEnvelope, encodeEnvelope, testCodec } from './helpers/envelope.ts'
+import { eventLabel } from './helpers/events.ts'
 import { createLruMemory } from './helpers/memory-harness.ts'
 
 // Stale handling: the winner detaches at once, waits up to staleWait, or refreshes inline. A
@@ -234,11 +235,14 @@ async function runOnce(
         memory: true,
       }),
       emit: createEventEmitter((event) => {
-        if (event.type === 'hit' && event.source === 'memory') stats.memoryHits++
-        if (event.type === 'hit' && event.stale) stats.staleHits++
-        log.push(
-          `  ${name} event ${event.type}${'reason' in event ? `:${event.reason}` : ''}${'source' in event ? `:${event.source}${event.stale ? ':stale' : ''}` : ''}`,
+        if (event.type === 'get' && event.ok && event.source === 'memory') stats.memoryHits++
+        // A stale entry either reaches the caller or triggers its refresh.
+        if (
+          (event.type === 'get' && event.ok && event.stale) ||
+          (event.type === 'fetch' && event.trigger === 'stale')
         )
+          stats.staleHits++
+        log.push(`  ${name} event ${eventLabel(event)}`)
       }),
       // Background refresh writes count once the background promise settles.
       waitUntil:

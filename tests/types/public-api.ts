@@ -6,29 +6,20 @@ import {
   type SwrRedisError,
   type SwrCache,
   type SwrCacheWrite,
+  type SwrClientOptions,
   type SwrEntryTiming,
-  type SwrErrorReason,
   type SwrFetchMeta,
   type SwrGetResult,
-  type SwrRuntime,
-  type SwrSharedOptions,
-  type SwrStaleInput,
-  type SwrStaleOption,
-  type SwrTimeoutPhase,
-  type SwrTtlInput,
-  type SwrTtlOption,
   type SwrGenericCodec,
-  type SwrValueMode,
   type SwrCodec,
   type SwrEvent,
   type SwrFetchResult,
+  type SwrTimeoutError,
 } from '../../src/index.ts'
 import {
   createSwrPaginatedCache,
-  type SwrPageKeyInput,
   type SwrPaginatedCacheOptions,
   type SwrPaginatedPage,
-  type SwrPaginationRange,
 } from '../../src/pagination/index.ts'
 import { bsonCodec } from '../../src/codecs/bson.ts'
 import { jsonCodec } from '../../src/codecs/json.ts'
@@ -161,7 +152,7 @@ for (const builtIn of [
 }
 
 // valueMode is client-only because caches on a client share memory.
-const valueMode: SwrValueMode = 'original'
+const valueMode: SwrClientOptions['valueMode'] = 'original'
 createSwrClient({ redis, codec, valueMode })
 // @ts-expect-error valueMode is not a cache option.
 swr.cache({ key: 'k', valueMode, fetch: async () => 'ok' })
@@ -228,23 +219,14 @@ const staleCache = swr.cache({
   fetch: async (id: number): Promise<string | null> => (id > 0 ? 'ok' : null),
 })
 expectType<Promise<string | null>>(staleCache.get(1))
-const staleOption: SwrStaleOption<string, number> = (input: SwrStaleInput<string, number>) =>
-  input.ttl + input.context
-void staleOption
 // @ts-expect-error Dynamic stale callback cannot return a Promise.
 swr.cache({ key: 'k', stale: async () => 10, fetch: async () => 'a' })
-// @ts-expect-error staleMultiplier was replaced by stale.
-createSwrClient({ redis, codec, staleMultiplier: 5 })
 
 // invalidateKeys takes an array, and drain waits for in-flight refreshes.
 const keyList: readonly string[] = ['a', 'b']
 expectType<Promise<void>>(swr.invalidateKeys(keyList))
 expectType<Promise<void>>(swr.invalidateKeys([]))
-// @ts-expect-error invalidateKeys no longer takes a rest parameter.
-swr.invalidateKeys('a', 'b')
 expectType<Promise<void>>(swr.drain())
-// @ts-expect-error flush was renamed to drain.
-void swr.flush
 
 // staleWait can be set per call. fetchTimeout and failureCooldown protect the source, and runtime
 // describes the deployment, so none of them can.
@@ -270,90 +252,43 @@ swr.cache({ key: 'k', runtime: 'serverless', fetch: async () => 'ok' })
 userCache.get('u_1', { fetchTimeout: 1 })
 // @ts-expect-error failureCooldown is not a per-call option.
 userCache.get('u_1', { failureCooldown: 0 })
-// @ts-expect-error mode was replaced by staleWait and runtime.
-createSwrClient({ redis, codec, mode: 'swr' })
-// @ts-expect-error waitTimeout was removed.
-createSwrClient({ redis, codec, waitTimeout: 10 })
-// @ts-expect-error maxLockTtl was replaced by fetchTimeout.
-createSwrClient({ redis, codec, maxLockTtl: 30 })
-expectType<SwrRuntime>('server')
 // @ts-expect-error Unknown runtime.
-expectType<SwrRuntime>('edge')
+createSwrClient({ redis, codec, runtime: 'edge' })
 // @ts-expect-error The library always provides meta.signal.
 const metaWithoutSignal: SwrFetchMeta = { key: () => 'k', cacheWrite: 'attempt' }
 void metaWithoutSignal
 
-// Exported shared option and TTL types describe the options.
-const shared: SwrSharedOptions = {
-  ttl: 60,
-  staleWait: 10,
-  failureStrategy: 'protect-source',
-}
-createSwrClient({ redis, codec, ...shared })
-const ttlOption: SwrTtlOption<string, number> = (input: SwrTtlInput<string, number>) =>
-  input.context + input.value.length
-void ttlOption
-// @ts-expect-error The clock is not an option; tests mock Date.now instead.
-createSwrClient({ redis, codec, now: () => 0 })
-
-// Event unions narrow by type, and error events narrow by reason.
+// Event unions narrow by type, ok, and reason.
 declare const evt: SwrEvent
-if (evt.type === 'hit') expectType<'memory' | 'redis'>(evt.source)
 // Every member declares key, so it is readable on the whole union.
-expectType<string | undefined>(evt.key)
-if (evt.type !== 'error') expectType<string>(evt.key)
-if (evt.type === 'wait') {
-  expectType<'resolved' | 'lock_takeover' | 'timeout' | 'stale_fallback' | 'cancelled' | 'error'>(
-    evt.outcome,
-  )
-  // @ts-expect-error lock_stolen was renamed to lock_takeover.
-  if (evt.outcome === 'lock_stolen') void evt
-}
-if (evt.type === 'refresh')
-  expectType<'cold_miss' | 'stale_revalidation' | 'lock_takeover'>(evt.trigger)
-// @ts-expect-error The poll event was renamed to wait.
-if (evt.type === 'poll') void evt
-if (evt.type === 'error') {
-  // @ts-expect-error Client-wide errors have no key.
-  expectType<string>(evt.key)
-  expectType<'warn' | 'error'>(evt.severity)
-  expectType<SwrErrorReason>(evt.reason)
-  if (evt.reason === 'redis_error' || evt.reason === 'redis_error_fallback')
-    expectType<readonly string[]>(evt.keys)
-  if (evt.reason === 'stale_fallback') {
-    expectType<'warn'>(evt.severity)
-    expectType<'redis' | 'read' | 'refresh'>(evt.stage)
+expectType<string>(evt.key)
+expectType<string | undefined>(evt.cache)
+if (evt.type === 'get') {
+  expectType<number>(evt.durationMs)
+  if (evt.ok) {
+    expectType<SwrGetResult<unknown>['source']>(evt.source)
+    expectType<boolean>(evt.stale)
+  } else {
     // @ts-expect-error Narrow the thrown value before reading error properties.
     void evt.err.message
   }
-  if (evt.reason === 'timeout') {
-    expectType<number>(evt.err.elapsedMs + evt.durationMs)
-    expectType<'warn' | 'error'>(evt.severity)
-    expectType<SwrTimeoutPhase>(evt.err.phase)
-  }
-  if (evt.reason === 'lock_lost') {
-    expectType<number>(evt.durationMs)
-    // @ts-expect-error A lost lock carries no error.
-    void evt.err
-  }
-  if (evt.reason === 'unreadable_entry') {
-    expectType<'warn'>(evt.severity)
-    // @ts-expect-error An unreadable entry carries no error.
-    void evt.err
-  }
-  // @ts-expect-error Only redis_error* events carry keys.
-  if (evt.reason === 'fatal') void evt.keys
-  // @ts-expect-error The operation field was removed.
-  void evt.operation
+}
+if (evt.type === 'fetch') {
+  expectType<'miss' | 'stale'>(evt.trigger)
+  expectType<boolean>(evt.direct)
+  // @ts-expect-error A successful fetch carries no error.
+  if (evt.ok) void evt.err
+}
+if (evt.type === 'error') {
+  expectType<'redis' | 'unreadable' | 'lock_lost'>(evt.reason)
+  expectType<unknown>(evt.err)
 }
 
 declare const redisError: SwrRedisError
-expectType<string | undefined>(redisError.key)
-expectType<readonly string[]>(redisError.keys)
-// @ts-expect-error Client-wide errors have no key.
 expectType<string>(redisError.key)
-// @ts-expect-error SwrNonEmptyKeys is internal.
-type NonEmptyKeys = import('../../src/index.ts').SwrNonEmptyKeys
+expectType<readonly string[]>(redisError.keys)
+declare const timeoutError: SwrTimeoutError
+expectType<'wait' | 'fetch'>(timeoutError.phase)
 
 // Wrappers unwrap in inference, and plain look-alike objects stay ordinary values.
 const unionCache = swr.cache({
@@ -409,7 +344,7 @@ const articles = createSwrPaginatedCache(swr, {
   prefetchPages: 2,
   pageIndex: (ctx: ArticleQuery) => ctx.pageIndex,
   key: (input) => {
-    expectType<SwrPageKeyInput<ArticleQuery>>(input)
+    expectType<{ context: ArticleQuery; pageIndex: number; pageSize: number }>(input)
     return `articles:${input.context.topic}:${input.pageIndex}:${input.pageSize}`
   },
   fetch: async (ctx, range, meta) => {
@@ -452,7 +387,7 @@ const voidPages: SwrPaginatedCacheOptions<string> = {
   pageSize: 10,
   pageIndex: () => 0,
   key: ({ pageIndex: p }) => `void:${p}`,
-  fetch: async (_context, range: SwrPaginationRange) => [String(range.skip)],
+  fetch: async (_context, range) => [String(range.skip)],
 }
 expectType<Promise<SwrPaginatedPage<string>>>(createSwrPaginatedCache(swr, voidPages).get())
 expectType<Promise<SwrPaginatedPage<string>>>(

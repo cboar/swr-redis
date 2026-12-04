@@ -1,17 +1,10 @@
 import { SwrCacheImpl } from './cache.ts'
-import { createEventEmitter, reportRedisError, type Emit } from './events.ts'
+import { createEventEmitter, reportRedisFailure, type Emit } from './events.ts'
 import { createRedisKeys, requireNonEmpty, type RedisKeys } from './keys.ts'
 import { disabledMemory, LruMemory, type MemoryStore } from './memory.ts'
 import { resolveClientOptions, type ResolvedClientOptions } from './options.ts'
 import { toRedisPort, type RedisPort } from './redis.ts'
-import type {
-  SwrCache,
-  SwrCacheOptions,
-  SwrClient,
-  SwrClientOptions,
-  SwrFailureStrategy,
-  SwrNonEmptyKeys,
-} from './types.ts'
+import type { SwrCache, SwrCacheOptions, SwrClient, SwrClientOptions } from './types.ts'
 
 export function createSwrClient(options: SwrClientOptions): SwrClient {
   const { redis, ...rest } = options
@@ -48,10 +41,8 @@ export function createSwrClientFrom(
     },
 
     async invalidateKeys(keys) {
-      const [first, ...rest] = keys
-      if (first === undefined) return
       for (const key of keys) requireNonEmpty(key, 'key')
-      await internals.invalidate([first, ...rest], resolved.failureStrategy)
+      await internals.invalidate(keys, resolved.failureStrategy)
     },
 
     drain: () => internals.drain(),
@@ -67,20 +58,16 @@ interface ClientInternalsInit {
   readonly waitUntil?: (promise: Promise<unknown>) => void
 }
 
-export interface ClientInternals extends ClientInternalsInit {
-  track(promise: Promise<unknown>, waitUntil?: (promise: Promise<unknown>) => void): void
-  drain(): Promise<void>
-  invalidate(keys: SwrNonEmptyKeys, strategy: SwrFailureStrategy, emit?: Emit): Promise<void>
-}
+export type ClientInternals = ReturnType<typeof createClientInternals>
 
-export function createClientInternals(init: ClientInternalsInit): ClientInternals {
+export function createClientInternals(init: ClientInternalsInit) {
   const { redis, keys: redisKeys, memory } = init
   const inflight = new Set<Promise<unknown>>()
 
   return {
     ...init,
 
-    track(promise, waitUntil = init.waitUntil) {
+    track(promise: Promise<unknown>, waitUntil = init.waitUntil) {
       inflight.add(promise)
       const cleanup = () => inflight.delete(promise)
       void promise.then(cleanup, cleanup)
@@ -93,7 +80,11 @@ export function createClientInternals(init: ClientInternalsInit): ClientInternal
       }
     },
 
-    async invalidate(keys, strategy, emit = init.emit) {
+    async invalidate(
+      keys: readonly string[],
+      strategy: ResolvedClientOptions['failureStrategy'],
+      emit = init.emit,
+    ) {
       // One UNLINK per key, since Cluster rejects keys from different slots in one command.
       const results = await Promise.allSettled(
         keys.map(async (key) => {
@@ -105,13 +96,10 @@ export function createClientInternals(init: ClientInternalsInit): ClientInternal
           }
         }),
       )
-      const failed = results.flatMap((result, i) =>
-        result.status === 'rejected' ? [{ key: keys[i]!, err: result.reason }] : [],
+      const failures = results.flatMap((result, i) =>
+        result.status === 'rejected' ? [{ key: keys[i]!, err: result.reason as unknown }] : [],
       )
-      const [first, ...rest] = failed
-      if (!first) return
-      const failedKeys = [first.key, ...rest.map((f) => f.key)] as const
-      const redisError = reportRedisError(failedKeys, first.err, strategy, emit)
+      const redisError = reportRedisFailure(failures, strategy, emit)
       if (redisError) throw redisError
     },
   }

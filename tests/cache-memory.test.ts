@@ -13,6 +13,7 @@ import { decodeEnvelope, encodeEnvelope, testCodec } from './helpers/envelope.ts
 import { createLruMemory, memoryHarness } from './helpers/memory-harness.ts'
 import { interceptPoll } from './helpers/poll.ts'
 import { createTestClient } from './helpers/client.ts'
+import { eventLabel } from './helpers/events.ts'
 
 const { data: toDataKey, lock: toLockKey } = createRedisKeys(DEFAULTS.prefix)
 
@@ -358,17 +359,13 @@ test('Failed writes evict memory and report the affected keys under both failure
       } else await run
       assert.deepEqual(
         events,
-        [
-          {
-            type: 'error',
-            reason: protectsSource ? 'redis_error' : 'redis_error_fallback',
-            severity: protectsSource ? 'error' : 'warn',
-            ...(operation === 'invalidateKeys' ? {} : { cache: 'writer' }),
-            key: 'a',
-            keys,
-            err: failure,
-          },
-        ],
+        keys.map((key) => ({
+          type: 'error',
+          reason: 'redis',
+          ...(operation === 'invalidateKeys' ? {} : { cache: 'writer' }),
+          key,
+          err: failure,
+        })),
         label,
       )
       for (const key of keys) assert.equal(await cache.get(key), `old-${key}`, label)
@@ -377,10 +374,6 @@ test('Failed writes evict memory and report the affected keys under both failure
       if (operation === 'invalidateKeys') await swr.invalidateKeys([])
     }
   }
-  const keyless = new SwrRedisError([], new Error('unlink down'))
-  assert.equal(keyless.message, 'SWR Redis error: unlink down')
-  assert.equal(keyless.key, undefined)
-  assert.deepEqual(keyless.keys, [])
 })
 
 test('Memory: a rejected commit reply sends no secondary, whether or not the commit executed', async (t) => {
@@ -492,20 +485,8 @@ test('Memory: a failed secondary SET evicts only that key and reports it, and th
   assert.equal(result.value, 'p-new')
   assert.equal(result.source, 'fetch')
   assert.ok(result.timing)
-  assert.deepEqual(
-    events.filter((event) => event.type === 'error' || event.type === 'refresh'),
-    [
-      { type: 'refresh', trigger: 'cold_miss', key: 'p', durationMs: 0 },
-      {
-        type: 'error',
-        reason: 'redis_error_fallback',
-        severity: 'warn',
-        key: 's1',
-        keys: ['s1'],
-        err: failure,
-      },
-    ],
-  )
+  assert.deepEqual(events.map(eventLabel), ['fetch:miss:ok', 'error:redis', 'get:fetch'])
+  assert.deepEqual(events[1], { type: 'error', reason: 'redis', key: 's1', err: failure })
 
   const reads = countReads(redis)
   assert.equal(await cache.get('p'), 'p-new')
@@ -557,10 +538,11 @@ test('Codec: an encode error fails before Redis without changing existing entrie
       assert.deepEqual(await cache.get(), { tag: 'old' }, path)
     } else if (path === 'stale fetch') {
       assert.deepEqual(await cache.get(), { tag: 'old' }, path)
-      assert.ok(events.some((e) => e.type === 'error' && e.reason === 'stale_fallback'))
+      // The encode error counts as a failed fetch.
+      assert.deepEqual(events.map(eventLabel), ['fetch:stale:failed', 'get:redis:stale'], path)
     } else {
       await assert.rejects(cache.get(), (err) => err === rejection, path)
-      assert.ok(events.some((e) => e.type === 'error' && e.reason === 'fetch_cold_failure'))
+      assert.deepEqual(events.map(eventLabel), ['fetch:miss:failed', 'get:failed'], path)
       assert.equal(memory.entryCount, 0, path)
     }
     const expected = path === 'cold fetch' || path === 'batch secondary' ? null : { tag: 'old' }

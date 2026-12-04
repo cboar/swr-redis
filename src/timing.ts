@@ -9,17 +9,13 @@ export type FetchFailure =
 export type BoundedFetchResult<R> =
   { readonly status: 'resolved'; readonly value: R } | FetchFailure
 
-export interface BoundedFetch<R> {
-  // Never rejects; stays pending after abort() if the fetch ignores its signal.
-  readonly result: Promise<BoundedFetchResult<R>>
-  abort(): void
-}
+export type BoundedFetch<R> = ReturnType<typeof startBoundedFetch<R>>
 
 export function startBoundedFetch<R>(
   key: string,
   fetchTimeoutMs: number,
   run: (signal: AbortSignal) => Promise<R>,
-): BoundedFetch<R> {
+) {
   const startedAt = Date.now()
   const controller = new AbortController()
   const { promise, resolve } = Promise.withResolvers<BoundedFetchResult<R>>()
@@ -48,9 +44,10 @@ export function startBoundedFetch<R>(
     )
 
   return {
+    // Never rejects. The timer keeps running after abort() so a fetch that ignores its signal
+    // still settles, and reports, as a timeout.
     result: promise,
     abort() {
-      clearTimeout(timer)
       controller.abort()
     },
   }
