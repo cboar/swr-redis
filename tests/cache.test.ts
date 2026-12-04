@@ -39,14 +39,45 @@ function hashTag(name: string) {
   return open !== -1 && close > open + 1 ? name.slice(open + 1, close) : name
 }
 
-test('Redis keys: type letter first and hash tag last, so data and lock share a Cluster slot', () => {
-  const keys = createRedisKeys('app')
-  assert.equal(keys.data('user:42'), 'SWR2:D:YXBw:{:user:42}')
-  assert.equal(keys.lock('user:42'), 'SWR2:L:YXBw:{:user:42}')
-  for (const key of ['user:42', 'a{b}c', 'a}b', '{x}', '}', '}x']) {
-    assert.equal(hashTag(keys.data(key)), hashTag(keys.lock(key)), key)
-    assert.notEqual(hashTag(keys.data(key)), keys.data(key), key)
+test('Redis keys: the hash tag holds the escaped namespace and the key, and the type letter follows it', () => {
+  const pinned: [prefix: string, key: string, data: string][] = [
+    ['default', 'user:42', 'SWR2:{default|user:42}:D'],
+    ['my-app:prod', 'user:42', 'SWR2:{my-app:prod|user:42}:D'],
+    ['a|b', 'k', 'SWR2:{a%7Cb|k}:D'],
+    ['a%7C', 'k', 'SWR2:{a%257C|k}:D'],
+    ['{x}', 'k', 'SWR2:{{x%7D|k}:D'],
+    ['p', 'a|b', 'SWR2:{p|a|b}:D'],
+    ['p', '{}', 'SWR2:{p|{}}:D'],
+    ['p', 'a{b', 'SWR2:{p|a{b}:D'],
+    ['p', '}x', 'SWR2:{p|}x}:D'],
+  ]
+  for (const [prefix, key, data] of pinned) {
+    const keys = createRedisKeys(prefix)
+    assert.equal(keys.data(key), data)
+    assert.equal(keys.lock(key), `${data.slice(0, -1)}L`)
   }
+  // Escaping `%` keeps prefixes that would otherwise escape to the same text apart.
+  assert.notEqual(createRedisKeys('a|').data('k'), createRedisKeys('a%7C').data('k'))
+})
+
+test('Redis keys: data and lock share a Cluster slot for any key and most client keyPrefixes', () => {
+  const keyPrefixes = ['', 'app:', '{tenant}:', 'a{b', 'a}b', '}{']
+  const prefixes = ['default', 'a:b', 'a|b', '%', '{', '}', '{}', 'x{y}z']
+  const userKeys = ['user:42', 'a|b', '{', '}', '{}', 'a{b', '}x', 'a{b}c', '{x}', '}{']
+  for (const keyPrefix of keyPrefixes) {
+    for (const prefix of prefixes) {
+      const keys = createRedisKeys(prefix)
+      for (const key of userKeys) {
+        const data = keyPrefix + keys.data(key)
+        const lock = keyPrefix + keys.lock(key)
+        assert.notEqual(hashTag(data), data, `${keyPrefix} ${prefix} ${key}`)
+        assert.equal(hashTag(data), hashTag(lock), `${keyPrefix} ${prefix} ${key}`)
+      }
+    }
+  }
+  // An empty first tag in the client keyPrefix makes Redis hash the whole name.
+  const keys = createRedisKeys('default')
+  assert.notEqual(hashTag(`x{}${keys.data('k')}`), hashTag(`x{}${keys.lock('k')}`))
 })
 
 test('Redis keys: client prefixes isolate entries without delimiter collisions', async () => {
@@ -54,6 +85,8 @@ test('Redis keys: client prefixes isolate entries without delimiter collisions',
   const pairs: readonly [string, string][] = [
     ['a', 'b:c'],
     ['a:b', 'c'],
+    ['a', 'b|c'],
+    ['a|b', 'c'],
   ]
   for (const [index, [prefix, key]] of pairs.entries()) {
     const cache = createTestClient({ redis, prefix }).cache({

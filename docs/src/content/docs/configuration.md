@@ -15,7 +15,7 @@ Durations are in seconds.
 | Option | Set on | Description |
 | --- | --- | --- |
 | `redis` | Client | Required. Your `redis` (node-redis) or `ioredis` client. |
-| `prefix` | Client | Namespace isolating every Redis key written by this client. Default: `'default'`. |
+| `prefix` | Client | Namespace isolating every Redis key written by this client. A `keyPrefix` set on the ioredis or node-redis client goes in front of these keys. Default: `'default'`. |
 | `key` | Cache | Required. Static string, or `(context) => string`. |
 | `fetch` | Cache | Required. `(context, meta) => Promise<value>`. See [fetch results](/swr-redis/fetch-results/). |
 | `ttl` | Client, cache | Fresh lifetime in seconds. A cache can pass a callback. Default: `120`. |
@@ -163,6 +163,8 @@ background refreshes. Close both connections on shutdown.
 ### Redis Cluster
 
 With ioredis `enableAutoPipelining`, a slot migration can cause a short burst of
-Redis errors. Avoid `{` in an ioredis `keyPrefix`: it replaces the hash tag that
-keeps each key's data and lock in one slot. Keep `scaleReads` at its default
+Redis errors. A client `keyPrefix` with a hash tag such as `{tenant}:` works but
+puts every key of that client in one slot. A `keyPrefix` whose first `{` is
+directly followed by `}` splits each key's data and lock across slots, so
+scripts fail with `CROSSSLOT`. Keep ioredis `scaleReads` at its default
 `'master'`, since replica reads can put stale values into memory.

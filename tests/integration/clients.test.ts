@@ -69,12 +69,13 @@ for (const [holder, waiter] of [
   ['node-redis', 'ioredis'],
 ] as const) {
   test(
-    `Integration: ${holder} fetches once while ${waiter} on the same keys waits for its value`,
+    `Integration: ${holder} fetches once while ${waiter} with the same keyPrefix waits for its value`,
     { timeout: 5000 },
     async (t) => {
-      const ioredis = await connectRedis(t)
+      const keyPrefix = uniquePrefix('mixed-client')
+      const ioredis = await connectRedis(t, { keyPrefix })
       if (!ioredis) return
-      const nodeRedis = await connectNodeRedis(t)
+      const nodeRedis = await connectNodeRedis(t, { keyPrefix })
       if (!nodeRedis) return
       const clients = { ioredis, 'node-redis': nodeRedis.client }
 
@@ -111,7 +112,9 @@ for (const [holder, waiter] of [
       assert.deepEqual(heldValue, { from: holder })
       assert.deepEqual(waitedValue, { from: holder })
       assert.equal(fetches, 1)
-      assert.equal(await ioredis.get(createRedisKeys(prefix).lock('shared')), null)
+      const keys = createRedisKeys(prefix)
+      assert.ok(await ioredis.getBuffer(keys.data('shared')))
+      assert.equal(await ioredis.get(keys.lock('shared')), null)
     },
   )
 }

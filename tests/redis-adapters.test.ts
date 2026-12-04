@@ -289,3 +289,72 @@ test('node-redis Cluster: every command, including the EVAL retry, is routed to 
     ],
   )
 })
+
+for (const [label, keyPrefix, prefixed] of [
+  ['string', 'app:', (key: string) => `app:${key}`],
+  [
+    'Buffer',
+    Buffer.from([0xff, 0x3a]),
+    (key: string) => Buffer.from([0xff, 0x3a, ...Buffer.from(key)]),
+  ],
+  ['empty', '', (key: string) => key],
+  ['empty Buffer', Buffer.alloc(0), (key: string) => key],
+  ['undefined', undefined, (key: string) => key],
+] as const) {
+  test(`node-redis Cluster: a ${label} client keyPrefix is applied to every key and the routing key`, async () => {
+    const replies: unknown[] = [null, 'OK', 2, noscript(), Buffer.from('1')]
+    const sent: { firstKey: unknown; args: Args }[] = []
+    const redis = toRedisPort({
+      _keyPrefix: keyPrefix,
+      getSlotMaster: () => undefined,
+      async sendCommand(firstKey: string | Buffer | undefined, _readonly: unknown, args: Args) {
+        sent.push({ firstKey, args })
+        const reply = replies.shift()
+        if (reply instanceof Error) throw reply
+        return reply
+      },
+    })
+    const value = Buffer.from('value')
+
+    await redis.get('data')
+    await redis.set('data', value, 1000)
+    await redis.unlink(['data', 'lock'])
+    await setAndClearLock(redis, 'lock', { dataKey: 'data', buffer: value, ttlMs: 1000 })
+
+    const [data, lock] = [prefixed('data'), prefixed('lock')]
+    const scriptArgs = ['2', data, lock, value, '1000']
+    assert.deepEqual(sent, [
+      { firstKey: data, args: ['GET', data] },
+      { firstKey: data, args: ['SET', data, value, 'PX', '1000'] },
+      { firstKey: data, args: ['UNLINK', data, lock] },
+      { firstKey: data, args: ['EVALSHA', sha(SCRIPTS.setAndClearLock.lua), ...scriptArgs] },
+      { firstKey: data, args: ['EVAL', SCRIPTS.setAndClearLock.lua, ...scriptArgs] },
+    ])
+  })
+}
+
+test('node-redis standalone and Sentinel: the client keyPrefix is applied to command and script keys', async () => {
+  const sent: Args[] = []
+  const standalone = toRedisPort({
+    _keyPrefix: 'app:',
+    async sendCommand(args: Args) {
+      sent.push(args)
+      return null
+    },
+  })
+  const sentinel = toRedisPort({
+    _keyPrefix: 'app:',
+    getMasterNode: () => undefined,
+    async sendCommand(_readonly: unknown, args: Args) {
+      sent.push(args)
+      return null
+    },
+  })
+
+  for (const redis of [standalone, sentinel]) {
+    await redis.get('data')
+    await waitSnapshot(redis, 'data', 'lock', 3)
+  }
+  const evalsha = ['EVALSHA', sha(SCRIPTS.waitSnapshot.lua), '2', 'app:data', 'app:lock', '3']
+  assert.deepEqual(sent, [['GET', 'app:data'], evalsha, ['GET', 'app:data'], evalsha])
+})
