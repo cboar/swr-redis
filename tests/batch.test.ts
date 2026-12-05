@@ -249,7 +249,7 @@ test('a direct fallback returns the primary without callbacks or secondary write
 })
 
 test('a direct fallback still validates the batch', async (t) => {
-  const { swr, redis, source } = setup(t)
+  const { swr, redis, source, events } = setup(t)
   redis.fail('get')
   const cache = swr.cache({
     key: 'k',
@@ -257,6 +257,7 @@ test('a direct fallback still validates the batch', async (t) => {
   })
 
   await assert.rejects(cache.get(), SwrValidationError)
+  assert.deepEqual(events.labels(), ['error:redis', 'fetch:miss:direct:failed', 'get:failed'])
 })
 
 test('one cache can return SwrNoCache, batches and plain values', async (t) => {

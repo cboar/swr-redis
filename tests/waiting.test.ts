@@ -4,7 +4,7 @@ import { getEventListeners } from 'node:events'
 import { setImmediate } from 'node:timers/promises'
 import { SwrTimeoutError } from '../src/index.ts'
 import { pollDelayMs } from '../src/timing.ts'
-import { isPending, setup } from './helpers/setup.ts'
+import { isPending, setup, valueAndSource } from './helpers/setup.ts'
 
 test('pollDelayMs adds up to 30% jitter and stays within the remaining wait', (t) => {
   let random = 0
@@ -57,6 +57,27 @@ test('a cold waiter polls the header once per interval and reads the value once'
   assert.equal(redis.calls('get'), 2)
   assert.equal(redis.calls('acquireLock'), 1)
   assert.deepEqual(events.labels(), ['get:redis'])
+})
+
+test('a cold waiter accepts a value that went stale before its poll', async (t) => {
+  const { swr, source, tick } = setup(t, {
+    timers: true,
+    pollInterval: 0.1,
+    ttl: 0.05,
+    stale: 10,
+  })
+  const fetch = source(source.HOLD, 'refetched')
+  const cache = swr.cache({ key: 'k', fetch })
+
+  const winner = cache.get()
+  const call = await fetch.held()
+  const waiter = cache.getWithMeta()
+  await setImmediate()
+  call.resolve('v')
+  assert.equal(await winner, 'v')
+  await tick(100)
+  assert.deepEqual(await valueAndSource(waiter), { value: 'v', source: 'redis' })
+  assert.equal(fetch.calls, 1)
 })
 
 test('a waiter takes over an expired lock and fetches once', async (t) => {
@@ -258,6 +279,7 @@ for (const waiter of ['cold', 'stale']) {
     await peer.invalidate('k')
     read.release()
     await setImmediate()
+    await peer.holdLock('k')
     await peer.commit('k', 'second')
     await tick(1)
     assert.equal(await pending, 'second')

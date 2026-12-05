@@ -301,7 +301,7 @@ for (const [label, keyPrefix, prefixed] of [
   ['empty Buffer', Buffer.alloc(0), (key: string) => key],
   ['undefined', undefined, (key: string) => key],
 ] as const) {
-  test(`node-redis Cluster: a ${label} client keyPrefix is applied to every key and the routing key`, async () => {
+  test(`node-redis Cluster: a ${label} keyPrefix prefixes every key and routing key`, async () => {
     const replies: unknown[] = [null, 'OK', 2, noscript(), Buffer.from('1')]
     const sent: { firstKey: unknown; args: Args }[] = []
     const redis = toRedisPort({

@@ -67,12 +67,13 @@ test('a failed background refresh keeps the stale entry and cools down', async (
   assert.deepEqual(events.labels(), ['get:redis:stale', 'fetch:stale:failed', 'get:redis:stale'])
 })
 
-test('a refresh within staleWait returns the fetched value', async (t) => {
-  const { swr, peer, source } = setup(t, { timers: true, staleWait: 0.5 })
+test('a refresh within a per-call staleWait returns the fetched value', async (t) => {
+  // The client default of 0 would return stale at once.
+  const { swr, peer, source } = setup(t, { timers: true })
   await peer.stale('k', 'old')
   const cache = swr.cache({ key: 'k', fetch: source('new') })
 
-  const { value, source: from } = await cache.getWithMeta()
+  const { value, source: from } = await cache.getWithMeta(undefined, { staleWait: 0.5 })
   assert.deepEqual({ value, from }, { value: 'new', from: 'fetch' })
 })
 

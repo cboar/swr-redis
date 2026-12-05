@@ -89,6 +89,17 @@ for (const { value, ttl } of [
   })
 }
 
+test('set expires the Redis key with the entry', async (t) => {
+  const { swr, peer, source, tick } = setup(t, { ttl: 2, stale: 2 })
+  const cache = swr.cache({ key: 'k', fetch: source() })
+
+  await cache.set(undefined, 'v')
+  assert.equal(await peer.read('k'), 'v')
+  // Half a second past the 4 s lifetime.
+  await tick(4500)
+  assert.equal(await peer.read('k'), null)
+})
+
 test('a stale refresh resolves the lifetime of its new value', async (t) => {
   const { swr, source, tick } = setup(t)
   const inputs: unknown[] = []

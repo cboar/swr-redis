@@ -248,24 +248,23 @@ function faultyPort(inner: RedisPort, keys: RedisKeys) {
 const PEER_TOKEN = Buffer.from('peer-tok')
 
 function createPeer(fake: FakeRedis, keys: RedisKeys, options: ResolvedClientOptions) {
-  const write = async (key: string, value: unknown, timing: SwrEntryTiming) => {
-    const buffer = encodeEnvelope({ value, ...timing }, options.codec, options.shared.compression)
+  const entry = (value: unknown, timing: SwrEntryTiming) => ({
+    buffer: encodeEnvelope({ value, ...timing }, options.codec, options.shared.compression),
     // An entry that is already expired still lives 1 ms, so readers see the stored deadline.
-    const ttlMs = Math.max(1, Math.ceil(timing.expiresAtMs - fake.getTime()))
+    ttlMs: Math.max(1, Math.ceil(timing.expiresAtMs - fake.getTime())),
+  })
+  const write = async (key: string, value: unknown, timing: SwrEntryTiming) => {
+    const { buffer, ttlMs } = entry(value, timing)
     await fake.set(keys.data(key), buffer, 'PX', ttlMs)
   }
-  const fresh = (key: string, value: unknown, timing?: Partial<SwrEntryTiming>) => {
+  const freshTiming = (timing?: Partial<SwrEntryTiming>) => {
     const now = fake.getTime()
-    return write(key, value, {
-      cachedAtMs: now,
-      freshUntilMs: now + 1000,
-      expiresAtMs: now + 5000,
-      ...timing,
-    })
+    return { cachedAtMs: now, freshUntilMs: now + 1000, expiresAtMs: now + 5000, ...timing }
   }
 
   return {
-    fresh,
+    fresh: (key: string, value: unknown, timing?: Partial<SwrEntryTiming>) =>
+      write(key, value, freshTiming(timing)),
     async stale(key: string, value: unknown, timing?: Partial<SwrEntryTiming>) {
       const now = fake.getTime()
       await write(key, value, {
@@ -283,9 +282,17 @@ function createPeer(fake: FakeRedis, keys: RedisKeys, options: ResolvedClientOpt
         expiresAtMs: now,
       })
     },
+    /** Commits as the owner of a lock taken with `holdLock`, like the real commit script. */
     async commit(key: string, value: unknown) {
-      await fresh(key, value)
-      await fake.unlink(keys.lock(key))
+      const { buffer, ttlMs } = entry(value, freshTiming())
+      const committed = await fake.swrCommitAndRelease(
+        keys.data(key),
+        keys.lock(key),
+        PEER_TOKEN,
+        buffer,
+        ttlMs,
+      )
+      assert.equal(committed, '1', 'peer.commit needs the lock from peer.holdLock')
     },
     async holdLock(key: string) {
       await fake.set(keys.lock(key), PEER_TOKEN, 'PX', 5000)

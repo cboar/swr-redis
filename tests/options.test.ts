@@ -11,6 +11,7 @@ import {
 import type { SwrSharedOptions } from '../src/types.ts'
 import { createFakeRedis } from './fake-redis.ts'
 import { createTestClient } from './helpers/client.ts'
+import { useRedisClock } from './helpers/clock.ts'
 import { testCodec } from './helpers/envelope.ts'
 import { setup, valueAndSource } from './helpers/setup.ts'
 
@@ -115,7 +116,7 @@ test('empty prefixes, cache names and keys are rejected', async () => {
   await assert.rejects(swr.invalidateKeys(['']), rejects('key'))
 })
 
-// setup() wires its own client, so this is the one caller of the public client's invalidateKeys.
+// setup() wires its own client, so these two cover the wiring of createSwrClientFrom.
 test('a client built outside setup() invalidates the keys it is given', async () => {
   const redis = createFakeRedis()
   const swr = createTestClient({ redis })
@@ -125,6 +126,26 @@ test('a client built outside setup() invalidates the keys it is given', async ()
 
   await swr.invalidateKeys(['k'])
   assert.equal(await cache.get(), 2)
+})
+
+test('a serverless client built outside setup() hands a refresh to waitUntil', async (t) => {
+  const redis = createFakeRedis(1000)
+  useRedisClock(t, redis)
+  const tracked: Promise<unknown>[] = []
+  const swr = createTestClient({
+    redis,
+    runtime: 'serverless',
+    ttl: 1,
+    waitUntil: (promise) => tracked.push(promise),
+  })
+  const cache = swr.cache({ key: 'k', fetch: async () => 'new' })
+  await cache.set(undefined, 'old')
+  redis.advanceTime(1500)
+
+  // Without waitUntil, a serverless caller waits for its refresh.
+  assert.equal(await cache.get(), 'old')
+  assert.equal(tracked.length, 1)
+  await swr.drain()
 })
 
 test('invalidateKeys checks every key before evicting any', async (t) => {

@@ -18,7 +18,9 @@
 
 ## Tests
 
-- Put new tests in the file that owns the mechanism. Add tests only for behaviours a change introduces or alters, and vary an option (such as `failureStrategy` or `memory`) only where it changes the code path.
+- Put new tests in the file that owns the mechanism (see `tests/README.md`). Add tests only for behaviours a change introduces or alters, and vary an option (such as `failureStrategy` or `memory`) only where it changes the code path.
+- Before adding a test, check the owning file for one that already exercises the same path, and extend its assertions instead of adding a variant.
+- Don't test misuse TypeScript already rejects, or callbacks doing things real code wouldn't.
 - Test one behaviour per test through the public API and `setup()` in `tests/helpers/setup.ts`. Import internals only to test that module's own contract, or inside helpers.
 - Name a test by its condition and outcome, in lowercase and under 80 characters.
 - Keep branching out of assertions. Loop over cases only when every case expects the same kind of outcome.
