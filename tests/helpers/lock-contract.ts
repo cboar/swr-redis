@@ -146,6 +146,17 @@ export function lockContract<Raw extends RawRedis>(
   )
 
   contract(
+    'COOLDOWN_LOCK_SCRIPT: rejects a zero cooldown and keeps the owner lock',
+    async (redis) => {
+      const lock = new RedisLock(redis, 'lock:cooldown:zero')
+
+      assert.equal(await lock.acquire(10_000), 'acquired')
+      await assert.rejects(lock.cooldown(0))
+      assert.deepEqual(await redis.get(lock.key), lock.token)
+    },
+  )
+
+  contract(
     'COOLDOWN_LOCK_SCRIPT: writes no marker once the lock was cleared or expired',
     async (redis, raw) => {
       const lock = new RedisLock(redis, 'lock:cooldown:cleared')

@@ -3,3 +3,4 @@ dist
 dev
 *.tgz
 docs/.astro/
+reports/

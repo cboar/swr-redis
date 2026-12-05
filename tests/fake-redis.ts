@@ -35,6 +35,14 @@ function requireOneSlot(...keys: string[]) {
   }
 }
 
+// Redis rejects SET with a non-integer or non-positive EX/PX instead of expiring the key at once.
+function expireArg(value: unknown) {
+  const n = Number(value)
+  if (!Number.isInteger(n)) throw new Error('ERR value is not an integer or out of range')
+  if (n <= 0) throw new Error("ERR invalid expire time in 'set' command")
+  return n
+}
+
 type LuaFlag = '0' | '1'
 
 interface KeyEntry {
@@ -97,10 +105,10 @@ export class FakeRedis {
     for (let i = 0; i < args.length; i++) {
       const arg = String(args[i]).toUpperCase()
       if (arg === 'EX' && args[i + 1] !== undefined) {
-        expiresAt = this.getTime() + Number(args[i + 1]) * 1000
+        expiresAt = this.getTime() + expireArg(args[i + 1]) * 1000
         i++
       } else if (arg === 'PX' && args[i + 1] !== undefined) {
-        expiresAt = this.getTime() + Number(args[i + 1])
+        expiresAt = this.getTime() + expireArg(args[i + 1])
         i++
       } else if (arg === 'NX') {
         nx = true
