@@ -14,6 +14,7 @@ import type {
   SwrClient,
   SwrClientOptions,
   SwrEntryTiming,
+  SwrEvent,
   SwrFetchMeta,
 } from '../../src/types.ts'
 import { FakeRedis } from '../fake-redis.ts'
@@ -88,6 +89,10 @@ export function setup(t: TestContext, { timers = false, waitUntil, ...config }: 
     events: {
       labels: recorder.labels,
       errors: () => recorder.events.filter((event) => event.type === 'error'),
+      of: <K extends SwrEvent['type']>(type: K) =>
+        recorder.events.filter(
+          (event): event is Extract<SwrEvent, { type: K }> => event.type === type,
+        ),
       clear: () => {
         recorder.events.length = 0
       },
@@ -277,6 +282,9 @@ function createPeer(fake: FakeRedis, keys: RedisKeys, options: ResolvedClientOpt
     },
     async holdLock(key: string) {
       await fake.set(keys.lock(key), PEER_TOKEN, 'PX', 5000)
+    },
+    async invalidate(key: string) {
+      await fake.unlink([keys.data(key), keys.lock(key)])
     },
     async releaseLock(key: string) {
       await fake.unlink(keys.lock(key))
