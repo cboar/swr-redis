@@ -3,3 +3,5 @@ dist
 dev
 *.tgz
 docs/.astro/
+reports/
+.stryker-tmp/

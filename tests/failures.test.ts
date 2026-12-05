@@ -1066,6 +1066,20 @@ for (const outcome of ['resolves', 'rejects', 'times out'] as const) {
   })
 }
 
+test('Direct fallback: a later fallback starts a new fetch instead of reusing a settled one', async () => {
+  const redis = createFakeRedis(1000)
+  redis.getBuffer = async () => {
+    throw new Error('Redis down')
+  }
+  let fetches = 0
+  const cache = createTestClient({ redis }).cache({
+    key: 'direct-again',
+    fetch: async () => `v${++fetches}`,
+  })
+  assert.equal(await cache.get(), 'v1')
+  assert.equal(await cache.get(), 'v2')
+})
+
 test('Direct fallback: a fetch that resolves after every caller left skips the codec', async () => {
   const redis = createFakeRedis()
   redis.getBuffer = async () => {
