@@ -92,12 +92,27 @@ export function setup(t: TestContext, { timers = false, waitUntil, ...config }: 
         recorder.events.length = 0
       },
     },
+    // Flushes first, so work started just before reaches its timers before time moves.
     async tick(ms: number) {
+      await setImmediate()
       if (timers) return tick(t, fake, ms)
       fake.advanceTime(ms)
       await setImmediate()
     },
   }
+}
+
+/** True if `promise` is still pending once queued I/O callbacks and microtasks have run. */
+export async function isPending(promise: Promise<unknown>) {
+  const pending = Symbol('pending')
+  const first = await Promise.race([
+    promise.then(
+      () => {},
+      () => {},
+    ),
+    setImmediate(pending),
+  ])
+  return first === pending
 }
 
 type Command = 'get' | 'set' | 'unlink' | keyof typeof SCRIPTS
@@ -239,12 +254,13 @@ function createPeer(fake: FakeRedis, keys: RedisKeys, options: ResolvedClientOpt
 
   return {
     fresh,
-    async stale(key: string, value: unknown) {
+    async stale(key: string, value: unknown, timing?: Partial<SwrEntryTiming>) {
       const now = fake.getTime()
       await write(key, value, {
         cachedAtMs: now - 2000,
         freshUntilMs: now - 1000,
         expiresAtMs: now + 5000,
+        ...timing,
       })
     },
     async expired(key: string, value: unknown) {
