@@ -16,6 +16,7 @@ import type {
   SwrEntryTiming,
   SwrEvent,
   SwrFetchMeta,
+  SwrGetResult,
 } from '../../src/types.ts'
 import { FakeRedis } from '../fake-redis.ts'
 import { tick, useRedisClock } from './clock.ts'
@@ -118,6 +119,12 @@ export async function isPending(promise: Promise<unknown>) {
     setImmediate(pending),
   ])
   return first === pending
+}
+
+/** A get result without its timing, for comparing value and source. */
+export async function valueAndSource<T>(result: Promise<SwrGetResult<T>>) {
+  const { value, source } = await result
+  return { value, source }
 }
 
 type Command = 'get' | 'set' | 'unlink' | keyof typeof SCRIPTS

@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
-import { SwrRedisError, SwrTimeoutError } from '../src/index.ts'
-import { isPending, setup } from './helpers/setup.ts'
+import { SwrRedisError, SwrTimeoutError, SwrWriteBatch } from '../src/index.ts'
+import { isPending, setup, valueAndSource } from './helpers/setup.ts'
 
 test('a cold read error under availability fetches directly without caching', async (t) => {
   const { swr, redis, peer, source, events } = setup(t)
@@ -121,6 +121,172 @@ test('a failed commit returns the value under protect-source', async (t) => {
   await drained
   assert.equal(await peer.lockState('k'), 'free')
   assert.deepEqual(events.labels(), ['fetch:miss:ok', 'error:redis', 'get:fetch'])
+})
+
+for (const { name, fault } of [
+  { name: 'a rejected commit', fault: 'fail' },
+  { name: 'a lost commit reply', fault: 'loseReply' },
+] as const) {
+  test(`${name} sends no secondary write`, async (t) => {
+    const { swr, redis, source } = setup(t, { memory: true })
+    const cache = swr.cache({
+      key: (id: string) => id,
+      fetch: source(
+        new SwrWriteBatch({ primary: 'p-new', secondary: [{ key: 'sec', value: 'sec-new' }] }),
+      ),
+    })
+    await cache.set('sec', 'sec-old')
+    redis[fault]('commitAndRelease')
+
+    assert.equal(await cache.get('p'), 'p-new')
+    assert.equal(redis.calls('set'), 0)
+    assert.deepEqual(await valueAndSource(cache.getWithMeta('sec')), {
+      value: 'sec-old',
+      source: 'memory',
+    })
+  })
+}
+
+test('a lost secondary write reply is reported and evicts only that key', async (t) => {
+  const { swr, redis, source, events } = setup(t, { memory: true })
+  const err = new Error('redis down')
+  const cache = swr.cache({
+    key: (id: string) => id,
+    fetch: source(
+      new SwrWriteBatch({
+        primary: 'p',
+        secondary: [
+          { key: 's1', value: 's1-new' },
+          { key: 's2', value: 's2-new' },
+        ],
+      }),
+    ),
+  })
+  await cache.set('s1', 's1-old')
+  await cache.set('s2', 's2-old')
+  redis.loseReply('set', { key: 's1', err })
+
+  assert.deepEqual(await valueAndSource(cache.getWithMeta('p')), { value: 'p', source: 'fetch' })
+  assert.deepEqual(events.labels(), ['fetch:miss:ok', 'error:redis', 'get:fetch'])
+  assert.deepEqual(events.errors(), [{ type: 'error', reason: 'redis', key: 's1', err }])
+  assert.equal((await cache.getWithMeta('p')).source, 'memory')
+  assert.deepEqual(await valueAndSource(cache.getWithMeta('s2')), {
+    value: 's2-new',
+    source: 'memory',
+  })
+  assert.deepEqual(await valueAndSource(cache.getWithMeta('s1')), {
+    value: 's1-new',
+    source: 'redis',
+  })
+})
+
+test('a failed set rejects under protect-source and evicts memory', async (t) => {
+  const { swr, redis, source, events } = setup(t, {
+    memory: true,
+    failureStrategy: 'protect-source',
+  })
+  const err = new Error('redis down')
+  const cache = swr.cache({ key: 'k', fetch: source() })
+  await cache.set(undefined, 'old')
+  redis.fail('setAndClearLock', { err })
+
+  await assert.rejects(cache.set(undefined, 'new'), {
+    name: 'SwrRedisError',
+    message: 'SWR Redis error for key "k": redis down',
+    key: 'k',
+    keys: ['k'],
+    cause: err,
+  })
+  assert.deepEqual(events.errors(), [{ type: 'error', reason: 'redis', key: 'k', err }])
+  assert.deepEqual(await valueAndSource(cache.getWithMeta()), { value: 'old', source: 'redis' })
+})
+
+test('a failed set resolves under availability and evicts memory', async (t) => {
+  const { swr, redis, source } = setup(t, { memory: true })
+  const cache = swr.cache({ key: 'k', fetch: source() })
+  await cache.set(undefined, 'old')
+  redis.fail('setAndClearLock')
+
+  await cache.set(undefined, 'new')
+  assert.deepEqual(await valueAndSource(cache.getWithMeta()), { value: 'old', source: 'redis' })
+})
+
+test('a failed invalidate rejects under protect-source and evicts memory', async (t) => {
+  const { swr, redis, source, events } = setup(t, {
+    memory: true,
+    failureStrategy: 'protect-source',
+  })
+  const err = new Error('redis down')
+  const cache = swr.cache({ key: 'k', fetch: source() })
+  await cache.set(undefined, 'old')
+  redis.fail('unlink', { err })
+
+  await assert.rejects(cache.invalidate(), {
+    name: 'SwrRedisError',
+    message: 'SWR Redis error for key "k": redis down',
+    key: 'k',
+    keys: ['k'],
+    cause: err,
+  })
+  assert.deepEqual(events.errors(), [{ type: 'error', reason: 'redis', key: 'k', err }])
+  assert.deepEqual(await valueAndSource(cache.getWithMeta()), { value: 'old', source: 'redis' })
+})
+
+test('a failed invalidateKeys rejects under protect-source and evicts memory', async (t) => {
+  const { swr, redis, source, events } = setup(t, {
+    memory: true,
+    failureStrategy: 'protect-source',
+  })
+  const err = new Error('redis down')
+  const keys = ['a', 'b', 'c']
+  const cache = swr.cache({ key: (id: string) => id, fetch: source() })
+  for (const key of keys) await cache.set(key, `old-${key}`)
+  redis.fail('unlink', { err })
+
+  await assert.rejects(swr.invalidateKeys(keys), {
+    name: 'SwrRedisError',
+    message: 'SWR Redis error for 3 keys ("a", ...): redis down',
+    key: 'a',
+    keys,
+    cause: err,
+  })
+  assert.deepEqual(
+    events.errors(),
+    keys.map((key) => ({ type: 'error', reason: 'redis', key, err })),
+  )
+  for (const key of keys) {
+    assert.deepEqual(await valueAndSource(cache.getWithMeta(key)), {
+      value: `old-${key}`,
+      source: 'redis',
+    })
+  }
+})
+
+test('invalidateKeys unlinks each key and reports only the one that failed', async (t) => {
+  const { swr, redis, peer, events } = setup(t)
+  const err = new Error('redis down')
+  for (const key of ['a', 'b', 'c']) await peer.fresh(key, key)
+  await peer.cooldown('a')
+  redis.fail('unlink', { key: 'b', err })
+
+  await swr.invalidateKeys(['a', 'b', 'c'])
+  assert.equal(redis.calls('unlink'), 3)
+  assert.deepEqual(await Promise.all(['a', 'b', 'c'].map((key) => peer.read(key))), [
+    null,
+    'b',
+    null,
+  ])
+  // The lock key goes with the data key.
+  assert.equal(await peer.lockState('a'), 'free')
+  assert.deepEqual(events.errors(), [{ type: 'error', reason: 'redis', key: 'b', err }])
+})
+
+test('invalidateKeys with no keys resolves without calling Redis', async (t) => {
+  const { swr, redis } = setup(t, { failureStrategy: 'protect-source' })
+  redis.fail('unlink')
+
+  await swr.invalidateKeys([])
+  assert.equal(redis.calls('unlink'), 0)
 })
 
 test('direct fallbacks share one fetch per key and cache instance', async (t) => {

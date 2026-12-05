@@ -133,6 +133,24 @@ test('a stale waiter with staleWait waits for the winner commit', async (t) => {
   assert.deepEqual(await Promise.all([winner, waiter]), ['new', 'new'])
 })
 
+test('a stale waiter polls only the header while the entry is still stale', async (t) => {
+  const { swr, redis, peer, source, tick } = setup(t, { timers: true, staleWait: 10 })
+  await peer.stale('k', 'old')
+  await peer.holdLock('k')
+  const cache = swr.cache({ key: 'k', fetch: source() })
+
+  const pending = cache.get()
+  await tick(1)
+  await tick(1)
+  assert.equal(redis.calls('waitSnapshot'), 2)
+  assert.equal(redis.calls('get'), 1)
+
+  await peer.commit('k', 'new')
+  await tick(1)
+  assert.equal(await pending, 'new')
+  assert.equal(redis.calls('get'), 2)
+})
+
 test('a stale waiter returns stale once it sees a cooldown', async (t) => {
   const { swr, peer, source, tick } = setup(t, { timers: true, staleWait: 10 })
   await peer.stale('k', 'old')

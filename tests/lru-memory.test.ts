@@ -19,7 +19,7 @@ function populate(memory: LruMemory, key: string, stored: Envelope<unknown>, now
   memory.endRead(read)
 }
 
-test('LruMemory: evicts the least recently used entry at capacity; reads and writes refresh recency', () => {
+test('evicts the least recently used entry; reads and writes refresh recency', () => {
   const memory = createLruMemory({ maxEntries: 2 })
   write(memory, 'a', envelope(1))
   write(memory, 'b', envelope(2))
@@ -36,7 +36,7 @@ test('LruMemory: evicts the least recently used entry at capacity; reads and wri
   assert.equal(memory.entryCount, 2)
 })
 
-test('LruMemory: lifetime ends at stored freshness or the non-sliding maxTtl from cachedAtMs', () => {
+test('an entry lives until its freshness or maxTtl after cachedAtMs', () => {
   // [case, freshUntilMs, read-populate time (undefined: stored by a write), last time memory hits
   // (undefined: never stored)]
   const cases: [string, number, number | undefined, number | undefined][] = [
@@ -61,7 +61,7 @@ test('LruMemory: lifetime ends at stored freshness or the non-sliding maxTtl fro
   }
 })
 
-test('LruMemory settle: an uncontested write populates, an evicting write removes the key', () => {
+test('settle: a lone write populates and an evicting write removes the key', () => {
   const memory = createLruMemory()
   write(memory, 'key', envelope('written'))
   assert.equal(memory.get('key', 1000)?.value, 'written')
@@ -73,7 +73,7 @@ test('LruMemory settle: an uncontested write populates, an evicting write remove
   assert.equal(memory.versionCount, 0)
 })
 
-test('LruMemory settle: of two overlapping writes, the first to settle populates and the second evicts', () => {
+test('settle: of two overlapping writes the first populates, the second evicts', () => {
   const memory = createLruMemory()
   write(memory, 'key', envelope('old'))
   const first = memory.beginWrite({ key: 'key', envelope: envelope('first') })
@@ -85,7 +85,7 @@ test('LruMemory settle: of two overlapping writes, the first to settle populates
   assert.equal(memory.versionCount, 0)
 })
 
-test('LruMemory settle: a read begun before a settled write cannot populate; a later read can', () => {
+test('settle: a read begun before a settled write cannot populate, a later can', () => {
   const memory = createLruMemory()
   const older = memory.beginRead('key')
   memory.settle(memory.beginWrite({ key: 'key' }), 'evict')

@@ -54,7 +54,7 @@ function createNodeRedisStub(...replies: unknown[]) {
 
 const noscript = () => new Error('NOSCRIPT No matching script. Please use EVAL.')
 
-test('toRedisPort: a client with getBuffer takes the ioredis path even though it also has sendCommand', () => {
+test('toRedisPort: a client with getBuffer takes the ioredis path', () => {
   const { stub, defined } = createIoredisStub()
   toRedisPort(stub)
   assert.deepEqual(defined.sort(), [
@@ -68,7 +68,7 @@ test('toRedisPort: a client with getBuffer takes the ioredis path even though it
   ])
 })
 
-test('ioredis adapter: maps the port to getBuffer, SET PX, variadic UNLINK, and the Buffer script methods', async () => {
+test('ioredis adapter: maps the port to getBuffer, SET PX, UNLINK and Buffer scripts', async () => {
   const { stub, calls } = createIoredisStub()
   const redis = toRedisPort(stub)
   const value = Buffer.from('value')
@@ -100,7 +100,7 @@ test('createSwrClient: defines the lock scripts once per ioredis client', () => 
   assert.equal(other.defined.length, count)
 })
 
-test('node-redis adapter: GET maps blob strings to Buffers, and SET and UNLINK send no reply mapping', async () => {
+test('node-redis adapter: GET returns Buffers, SET and UNLINK map no replies', async () => {
   const value = Buffer.from('entry')
   const { redis, sent } = createNodeRedisStub(value, null, 'OK', 2)
 
@@ -120,7 +120,7 @@ test('node-redis adapter: GET maps blob strings to Buffers, and SET and UNLINK s
   assert.equal(sent[0]!.options, sent[1]!.options)
 })
 
-test('node-redis adapter: lock scripts send EVALSHA with stringified numbers and decode status replies', async () => {
+test('node-redis adapter: lock scripts send EVALSHA and decode status replies', async () => {
   const { redis, sent } = createNodeRedisStub(
     Buffer.from('acquired'),
     Buffer.from('1'),
@@ -154,7 +154,7 @@ test('node-redis adapter: lock scripts send EVALSHA with stringified numbers and
   assert.equal(sent[4]!.args[5], data)
 })
 
-test('node-redis adapter: a commit sends the data and lock keys, then token, value, and PX', async () => {
+test('node-redis adapter: a commit sends data and lock keys, then token, value, PX', async () => {
   const value = Buffer.from('primary')
   const { redis, sent } = createNodeRedisStub(Buffer.from('1'))
   const lock = new RedisLock(redis, 'lock')
@@ -190,7 +190,7 @@ test('node-redis adapter: waitSnapshot returns the header and lock Buffers as re
   ])
 })
 
-test('node-redis adapter: NOSCRIPT retries once with EVAL, the Lua source, and the same arguments', async () => {
+test('node-redis adapter: NOSCRIPT retries once with EVAL and the same arguments', async () => {
   const { redis, sent } = createNodeRedisStub(noscript(), Buffer.from('busy'))
   const lock = new RedisLock(redis, 'lock')
 
@@ -222,7 +222,7 @@ test('node-redis adapter: a failing EVAL retry propagates instead of retrying ag
   )
 })
 
-test('node-redis Sentinel: every command, including the EVAL retry, is routed to the primary', async () => {
+test('node-redis Sentinel: every command, EVAL retry included, goes to the primary', async () => {
   const replies: unknown[] = [null, 0, noscript(), Buffer.from('1')]
   const sent: (SentCommand & { isReadonly: boolean | undefined })[] = []
   const redis = toRedisPort({
@@ -251,7 +251,7 @@ test('node-redis Sentinel: every command, including the EVAL retry, is routed to
   assert.equal(sent[0]!.options, sent[2]!.options)
 })
 
-test('node-redis Cluster: every command, including the EVAL retry, is routed to the primary by its first key', async () => {
+test('node-redis Cluster: every command goes to the primary of its first key', async () => {
   const replies: unknown[] = [null, 'OK', 0, noscript(), Buffer.from('1')]
   const sent: (SentCommand & { firstKey: unknown; isReadonly: boolean | undefined })[] = []
   const redis = toRedisPort({
@@ -333,7 +333,7 @@ for (const [label, keyPrefix, prefixed] of [
   })
 }
 
-test('node-redis standalone and Sentinel: the client keyPrefix is applied to command and script keys', async () => {
+test('node-redis standalone and Sentinel: keyPrefix applies to every key', async () => {
   const sent: Args[] = []
   const standalone = toRedisPort({
     _keyPrefix: 'app:',

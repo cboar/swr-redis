@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { setImmediate } from 'node:timers/promises'
 import { SwrTimeoutError, SwrValidationError } from '../src/index.ts'
 import { isPending, setup } from './helpers/setup.ts'
 
@@ -14,6 +15,18 @@ test('staleWait 0 returns stale even when the refresh settles at once', async (t
   assert.equal(await peer.read('k'), 'new')
 })
 
+test('an entry read at its freshUntilMs is served stale and refreshed', async (t) => {
+  const { swr, peer, source, events } = setup(t)
+  await peer.stale('k', 'old', { freshUntilMs: Date.now() })
+  const fetch = source(source.HOLD)
+  const cache = swr.cache({ key: 'k', fetch })
+
+  assert.equal(await cache.get(), 'old')
+  assert.deepEqual(events.labels(), ['get:redis:stale'])
+  await setImmediate()
+  assert.equal(fetch.calls, 1)
+})
+
 test('a background refresh ignores the caller signal and is tracked', async (t) => {
   const tracked: Promise<unknown>[] = []
   const { swr, peer, source } = setup(t, { waitUntil: (promise) => tracked.push(promise) })
@@ -22,8 +35,10 @@ test('a background refresh ignores the caller signal and is tracked', async (t) 
   const cache = swr.cache({ key: 'k', fetch })
 
   const controller = new AbortController()
-  assert.equal(await cache.get(undefined, { signal: controller.signal }), 'old')
+  const pending = cache.get(undefined, { signal: controller.signal })
   const call = await fetch.held()
+  assert.equal(await isPending(pending), false)
+  assert.equal(await pending, 'old')
   controller.abort()
   assert.equal(call.signal.aborted, false)
   assert.equal(tracked.length, 1)
