@@ -10,7 +10,7 @@ import { createClientInternals, type ClientInternals } from '../src/client.ts'
 import type { Envelope } from '../src/envelope.ts'
 import { createEventEmitter } from '../src/events.ts'
 import { createRedisKeys } from '../src/keys.ts'
-import type { RedisPort } from '../src/redis.ts'
+import type { RedisAdapter } from '../src/redis.ts'
 import type { LruMemory, PendingWrite, ReadGuard } from '../src/memory.ts'
 import { DEFAULTS, resolveClientOptions } from '../src/options.ts'
 import { SwrWriteBatch } from '../src/wrappers.ts'
@@ -93,7 +93,7 @@ function splitmix32(seed: number): () => number {
   }
 }
 
-// Commands are named by port method, or by script name for `run`.
+// Commands are named by adapter method, or by script name for `run`.
 const LOSSY = ['get', 'swrWaitSnapshot', 'swrAcquireLock', 'unlink', 'swrCommitAndRelease', 'set']
 const RESENT = ['swrAcquireLock', 'swrCommitAndRelease', 'swrSetAndClearLock', 'unlink', 'set']
 
@@ -192,14 +192,14 @@ async function runOnce(
           reject,
         })
       })
-    const port = fake.port()
-    const conn: RedisPort = {
-      get: (key) => enqueue('get', [key], () => port.get(key)) as Promise<Buffer | null>,
+    const adapter = fake.adapter()
+    const conn: RedisAdapter = {
+      get: (key) => enqueue('get', [key], () => adapter.get(key)) as Promise<Buffer | null>,
       set: (key, value, ttlMs) =>
-        enqueue('set', [key, value, ttlMs], () => port.set(key, value, ttlMs)),
-      unlink: (keys) => enqueue('unlink', [...keys], () => port.unlink(keys)),
+        enqueue('set', [key, value, ttlMs], () => adapter.set(key, value, ttlMs)),
+      unlink: (keys) => enqueue('unlink', [...keys], () => adapter.unlink(keys)),
       run: (script, keys, args) =>
-        enqueue(script.name, [...keys, ...args], () => port.run(script, keys, args)),
+        enqueue(script.name, [...keys, ...args], () => adapter.run(script, keys, args)),
     }
 
     const memory = createLruMemory({ maxEntries: 10 })
@@ -477,7 +477,7 @@ for (const faults of FAULTS) {
   for (const order of ORDERS) {
     for (const stale of Object.keys(STALE_HANDLING) as StaleHandling[]) {
       const firstSeed = ++configIndex * 1000
-      test(`Memory model: ${stale} refresh, ${order}, ${faults}`, async (t) => {
+      test(`memory model with ${stale} refresh, ${order}, ${faults}`, async (t) => {
         const stats: Stats = {
           memoryHits: 0,
           staleHits: 0,

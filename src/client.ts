@@ -3,18 +3,16 @@ import { createEventEmitter, reportRedisFailure, type Emit } from './events.ts'
 import { createRedisKeys, requireNonEmpty, type RedisKeys } from './keys.ts'
 import { disabledMemory, LruMemory, type MemoryStore } from './memory.ts'
 import { resolveClientOptions, type ResolvedClientOptions } from './options.ts'
-import { toRedisPort, type RedisPort } from './redis.ts'
+import { toRedisAdapter, type RedisAdapter } from './redis.ts'
 import type { SwrCache, SwrCacheOptions, SwrClient, SwrClientOptions } from './types.ts'
 
 export function createSwrClient(options: SwrClientOptions): SwrClient {
   const { redis, ...rest } = options
-  return createSwrClientFrom(toRedisPort(redis), rest)
+  return wireClient(toRedisAdapter(redis), rest).swr
 }
 
-export function createSwrClientFrom(
-  redis: RedisPort,
-  options: Omit<SwrClientOptions, 'redis'>,
-): SwrClient {
+/** Builds a client on an adapter. Tests use it to reach the internals behind the client. */
+export function wireClient(redis: RedisAdapter, options: Omit<SwrClientOptions, 'redis'>) {
   const { onEvent, waitUntil, ...config } = options
   const resolved = resolveClientOptions(config)
   const internals = createClientInternals({
@@ -26,7 +24,7 @@ export function createSwrClientFrom(
     waitUntil,
   })
 
-  return {
+  const swr: SwrClient = {
     cache<T = unknown, Context = void>(
       cacheOptions: SwrCacheOptions<T, Context>,
     ): SwrCache<T, Context> {
@@ -47,10 +45,11 @@ export function createSwrClientFrom(
 
     drain: () => internals.drain(),
   }
+  return { swr, internals }
 }
 
 interface ClientInternalsInit {
-  readonly redis: RedisPort
+  readonly redis: RedisAdapter
   readonly keys: RedisKeys
   readonly memory: MemoryStore
   readonly options: ResolvedClientOptions

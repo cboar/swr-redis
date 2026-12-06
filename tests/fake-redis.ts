@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { COOLDOWN_MARKER, SCRIPTS, type AcquireOutcome, type Script } from '../src/lock.ts'
-import type { RedisPort, SwrIoredisClient, SwrNodeRedisClient } from '../src/redis.ts'
+import type { RedisAdapter, SwrIoredisClient, SwrNodeRedisClient } from '../src/redis.ts'
 
 // Captured before any test mocks Date.now with this fake's own clock (see useRedisClock).
 const realNow = Date.now
@@ -33,6 +33,14 @@ function requireOneSlot(...keys: string[]) {
   if (keys.some((key) => hashSlot(key) !== slot)) {
     throw new Error("CROSSSLOT Keys in request don't hash to the same slot")
   }
+}
+
+// Redis rejects SET with a non-integer or non-positive EX/PX instead of expiring the key at once.
+function expireArg(value: unknown) {
+  const n = Number(value)
+  if (!Number.isInteger(n)) throw new Error('ERR value is not an integer or out of range')
+  if (n <= 0) throw new Error("ERR invalid expire time in 'set' command")
+  return n
 }
 
 type LuaFlag = '0' | '1'
@@ -97,10 +105,10 @@ export class FakeRedis {
     for (let i = 0; i < args.length; i++) {
       const arg = String(args[i]).toUpperCase()
       if (arg === 'EX' && args[i + 1] !== undefined) {
-        expiresAt = this.getTime() + Number(args[i + 1]) * 1000
+        expiresAt = this.getTime() + expireArg(args[i + 1]) * 1000
         i++
       } else if (arg === 'PX' && args[i + 1] !== undefined) {
-        expiresAt = this.getTime() + Number(args[i + 1])
+        expiresAt = this.getTime() + expireArg(args[i + 1])
         i++
       } else if (arg === 'NX') {
         nx = true
@@ -222,7 +230,7 @@ export class FakeRedis {
 
   // The library's view of this fake. Script methods are looked up on every call because tests
   // patch them.
-  port(): RedisPort {
+  adapter(): RedisAdapter {
     const scripts: Record<
       string,
       (keys: readonly string[], args: readonly any[]) => Promise<unknown>
@@ -266,14 +274,14 @@ const scriptList = Object.values(SCRIPTS)
 // `${name}Buffer` methods the ioredis adapter calls.
 export function createFakeIoredis(initialTime?: number) {
   const fake = new FakeRedis(initialTime)
-  const port = fake.port()
+  const adapter = fake.adapter()
   return Object.assign(fake, {
     defineCommand(name: string, { numberOfKeys = 0 }: { numberOfKeys?: number }) {
       const script = scriptList.find((candidate) => candidate.name === name)!
       Object.assign(fake, {
         [`${name}Buffer`]: (...params: (string | Buffer)[]) => {
           const keys = params.slice(0, numberOfKeys).map(String) as [string, ...string[]]
-          return port.run(script, keys, params.slice(numberOfKeys))
+          return adapter.run(script, keys, params.slice(numberOfKeys))
         },
       })
     },
@@ -284,12 +292,12 @@ export function createFakeIoredis(initialTime?: number) {
 // reply NOSCRIPT until first sent with EVAL, as after a SCRIPT FLUSH.
 export function createFakeNodeRedis(initialTime?: number) {
   const fake = new FakeRedis(initialTime)
-  const port = fake.port()
+  const adapter = fake.adapter()
   const loaded = new Map<string, Script>()
   const client = {
     async sendCommand(args: readonly (string | Buffer)[]) {
       const [command, target, numberOfKeys, ...rest] = args
-      if (command === 'GET') return port.get(String(target))
+      if (command === 'GET') return adapter.get(String(target))
       if (command === 'SET') return fake.set(String(target), args[2]!, ...args.slice(3))
       if (command === 'UNLINK') return fake.unlink(args.slice(1).map(String))
       let script: Script | undefined
@@ -302,7 +310,7 @@ export function createFakeNodeRedis(initialTime?: number) {
       }
       if (!script) throw new Error(`FakeNodeRedis does not support ${String(command)}`)
       const keys = rest.slice(0, Number(numberOfKeys)).map(String) as [string, ...string[]]
-      return port.run(script, keys, rest.slice(Number(numberOfKeys)))
+      return adapter.run(script, keys, rest.slice(Number(numberOfKeys)))
     },
   }
   return client satisfies SwrNodeRedisClient

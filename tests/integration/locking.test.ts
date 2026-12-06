@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { COOLDOWN_MARKER, RedisLock, setAndClearLock, waitSnapshot } from '../../src/lock.ts'
-import { toRedisPort } from '../../src/redis.ts'
+import { toRedisAdapter } from '../../src/redis.ts'
 import { lockContract } from '../helpers/lock-contract.ts'
 import { connectNodeRedis, connectRedis, uniquePrefix } from '../helpers/redis.ts'
 
@@ -9,7 +9,7 @@ lockContract(
   'Lock Lua (real Redis, ioredis)',
   async (t) => {
     const raw = await connectRedis(t, { keyPrefix: uniquePrefix('lock-contract') })
-    return raw && { redis: toRedisPort(raw), raw }
+    return raw && { redis: toRedisAdapter(raw), raw }
   },
   async (raw, key) => {
     await raw.pexpire(key, 0)
@@ -24,7 +24,7 @@ lockContract(
       RESP: 3,
       version: 'latest',
     })
-    return raw && { redis: toRedisPort(raw), raw }
+    return raw && { redis: toRedisAdapter(raw), raw }
   },
   async (raw, key) => {
     await raw.pexpire(key, 0)
@@ -53,7 +53,7 @@ for (const [label, connect] of compatVariants) {
   test(`Lock commands compatibility (${label})`, async (t) => {
     const raw = await connect(t)
     if (!raw) return
-    const redis = toRedisPort(raw)
+    const redis = toRedisAdapter(raw)
     const owner = new RedisLock(redis, 'lock:compat')
     const other = new RedisLock(redis, 'lock:compat')
 

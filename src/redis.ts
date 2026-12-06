@@ -52,7 +52,7 @@ interface NodeRedisCluster {
  */
 export type SwrNodeRedisClient = NodeRedisStandalone | NodeRedisSentinel | NodeRedisCluster
 
-export interface RedisPort {
+export interface RedisAdapter {
   get(key: string): Promise<Buffer | null>
   set(key: string, value: Buffer, ttlMs: number): Promise<unknown>
   unlink(keys: NonEmptyKeys): Promise<unknown>
@@ -61,7 +61,7 @@ export interface RedisPort {
 
 const registeredClients = new WeakSet<SwrIoredisClient>()
 
-export function toRedisPort(redis: SwrIoredisClient | SwrNodeRedisClient): RedisPort {
+export function toRedisAdapter(redis: SwrIoredisClient | SwrNodeRedisClient): RedisAdapter {
   if (typeof redis.getBuffer === 'function') {
     // Defined eagerly because ioredis pipelines copy the defined scripts when created.
     if (!registeredClients.has(redis)) {
@@ -81,26 +81,26 @@ export function toRedisPort(redis: SwrIoredisClient | SwrNodeRedisClient): Redis
   // reads and lock checks never see replica lag.
   const keyPrefix = redis._keyPrefix
   if (typeof redis.getMasterNode === 'function') {
-    return nodeRedisPort(keyPrefix, (_key, args, options) =>
+    return nodeRedisAdapter(keyPrefix, (_key, args, options) =>
       redis.sendCommand(false, args, options),
     )
   }
   if (typeof redis.getSlotMaster === 'function') {
-    return nodeRedisPort(keyPrefix, (key, args, options) =>
+    return nodeRedisAdapter(keyPrefix, (key, args, options) =>
       redis.sendCommand(key, false, args, options),
     )
   }
-  return nodeRedisPort(keyPrefix, (_key, args, options) => redis.sendCommand(args, options))
+  return nodeRedisAdapter(keyPrefix, (_key, args, options) => redis.sendCommand(args, options))
 }
 
 const BUFFER_REPLIES = { typeMapping: { 36: Buffer } }
 
 // Cluster routes by `key`. Standalone and Sentinel ignore it. Raw `sendCommand` skips the client's
 // `keyPrefix`, so keys get it here from the internal `_keyPrefix` getter.
-function nodeRedisPort(
+function nodeRedisAdapter(
   keyPrefix: string | Buffer | undefined,
   send: (key: string | Buffer, args: NodeRedisArgs, options?: NodeRedisOptions) => Promise<unknown>,
-): RedisPort {
+): RedisAdapter {
   const prefix = keyPrefix?.length ? keyPrefix : undefined
   const physical = (key: string) =>
     prefix === undefined
