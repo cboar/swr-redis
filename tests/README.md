@@ -4,6 +4,8 @@ Build a client with `setup()` from `tests/helpers/setup.ts`. It also injects Red
 
 Put a new test in the file that owns its mechanism, and update this table when a test file is added or renamed.
 
+[QUALITY-2026-12-06.md](QUALITY-2026-12-06.md) records mutation testing results and every surviving mutant as of that date.
+
 `memory-model.test.ts` holds the memory race guarantee, and `memory.test.ts` holds readable examples of it. Add race variants to the model, not to `memory.test.ts`.
 
 | File                        | Owns                                                                                                         |
