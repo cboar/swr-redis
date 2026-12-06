@@ -6,7 +6,7 @@ import type { RedisKeys } from '../../src/keys.ts'
 import { COOLDOWN_MARKER, isCooldownMarker, SCRIPTS, type Script } from '../../src/lock.ts'
 import { LruMemory } from '../../src/memory.ts'
 import type { ResolvedClientOptions } from '../../src/options.ts'
-import type { RedisPort } from '../../src/redis.ts'
+import type { RedisAdapter } from '../../src/redis.ts'
 import type {
   SwrClientOptions,
   SwrEntryTiming,
@@ -36,9 +36,9 @@ export function setup(t: TestContext, { timers = false, ...config }: SetupOption
     t.mock.method(Math, 'random', () => 0)
   }
   const recorder = recordEvents()
-  // The port reads the keys lazily, since they come from the client it is passed to.
-  const redis = faultyPort(fake.port(), () => internals.keys)
-  const { swr, internals } = wireClient(redis.port, {
+  // The adapter reads the keys lazily, since they come from the client it is passed to.
+  const redis = faultyAdapter(fake.adapter(), () => internals.keys)
+  const { swr, internals } = wireClient(redis.adapter, {
     pollInterval: 0.001,
     codec: testCodec,
     ...config,
@@ -131,7 +131,7 @@ const commandOf = (script: Script) =>
     (cmd) => SCRIPTS[cmd].name === script.name,
   )!
 
-function faultyPort(inner: RedisPort, keysOf: () => RedisKeys) {
+function faultyAdapter(inner: RedisAdapter, keysOf: () => RedisKeys) {
   const counts = new Map<Command, number>()
   let rules: Rule[] = []
   const gates = new Set<(err: Error) => void>()
@@ -158,7 +158,7 @@ function faultyPort(inner: RedisPort, keysOf: () => RedisKeys) {
     rules.push({ cmd, key, skip, once, apply })
   }
 
-  const port: RedisPort = {
+  const adapter: RedisAdapter = {
     get: (key) => call('get', [key], () => inner.get(key)),
     set: (key, value, ttlMs) => call('set', [key], () => inner.set(key, value, ttlMs)),
     unlink: (redisKeys) => call('unlink', redisKeys, () => inner.unlink(redisKeys)),
@@ -215,7 +215,7 @@ function faultyPort(inner: RedisPort, keysOf: () => RedisKeys) {
   }
 
   return {
-    port,
+    adapter,
     controls,
     close() {
       controls.heal()

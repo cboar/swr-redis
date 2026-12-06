@@ -5,7 +5,7 @@ lockContract(
   'RedisLock (fake Redis)',
   async () => {
     const redis = createFakeRedis(1000)
-    return { redis: redis.port(), raw: redis }
+    return { redis: redis.adapter(), raw: redis }
   },
   async (redis, _key, ms) => {
     redis.advanceTime(ms)

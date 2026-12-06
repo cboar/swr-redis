@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import type { RedisPort } from './redis.ts'
+import type { RedisAdapter } from './redis.ts'
 
 // Held in the lock key after a failed fetch. Owner tokens are 8 bytes, so it can't collide.
 export const COOLDOWN_MARKER = 'CD'
@@ -92,7 +92,7 @@ export type Script = (typeof SCRIPTS)[keyof typeof SCRIPTS]
 const isYes = (reply: unknown) => String(reply) === '1'
 
 export async function setAndClearLock(
-  redis: RedisPort,
+  redis: RedisAdapter,
   lockKey: string,
   { dataKey, buffer, ttlMs }: RedisWriteEntry,
 ) {
@@ -100,7 +100,7 @@ export async function setAndClearLock(
 }
 
 export async function waitSnapshot(
-  redis: RedisPort,
+  redis: RedisAdapter,
   dataKey: string,
   lockKey: string,
   lastHeaderByte: number,
@@ -122,9 +122,9 @@ export interface RedisWriteEntry {
 export class RedisLock {
   readonly key: string
   readonly token = randomBytes(8)
-  private readonly redis: RedisPort
+  private readonly redis: RedisAdapter
 
-  constructor(redis: RedisPort, key: string) {
+  constructor(redis: RedisAdapter, key: string) {
     this.redis = redis
     this.key = key
   }

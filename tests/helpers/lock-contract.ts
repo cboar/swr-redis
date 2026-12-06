@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { COOLDOWN_MARKER, RedisLock, setAndClearLock } from '../../src/lock.ts'
-import type { RedisPort } from '../../src/redis.ts'
+import type { RedisAdapter } from '../../src/redis.ts'
 
-// Direct key access for assertions and setup, outside the port under test.
+// Direct key access for assertions and setup, outside the adapter under test.
 interface RawRedis {
   get(key: string): Promise<string | null>
   pttl(key: string): Promise<number>
@@ -13,10 +13,10 @@ interface RawRedis {
 // Shared command contract: the fake checks callers; real Redis executes the Lua.
 export function lockContract<Raw extends RawRedis>(
   label: string,
-  createRedis: (t: test.TestContext) => Promise<{ redis: RedisPort; raw: Raw } | undefined>,
+  createRedis: (t: test.TestContext) => Promise<{ redis: RedisAdapter; raw: Raw } | undefined>,
   expire: (raw: Raw, key: string, ms: number) => Promise<void>,
 ) {
-  const contract = (name: string, fn: (redis: RedisPort, raw: Raw) => Promise<void>) =>
+  const contract = (name: string, fn: (redis: RedisAdapter, raw: Raw) => Promise<void>) =>
     test(`${label}: ${name}`, async (t) => {
       const setup = await createRedis(t)
       if (setup) await fn(setup.redis, setup.raw)

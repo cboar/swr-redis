@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { COOLDOWN_MARKER, SCRIPTS, type AcquireOutcome, type Script } from '../src/lock.ts'
-import type { RedisPort, SwrIoredisClient, SwrNodeRedisClient } from '../src/redis.ts'
+import type { RedisAdapter, SwrIoredisClient, SwrNodeRedisClient } from '../src/redis.ts'
 
 // Captured before any test mocks Date.now with this fake's own clock (see useRedisClock).
 const realNow = Date.now
@@ -230,7 +230,7 @@ export class FakeRedis {
 
   // The library's view of this fake. Script methods are looked up on every call because tests
   // patch them.
-  port(): RedisPort {
+  adapter(): RedisAdapter {
     const scripts: Record<
       string,
       (keys: readonly string[], args: readonly any[]) => Promise<unknown>
@@ -274,14 +274,14 @@ const scriptList = Object.values(SCRIPTS)
 // `${name}Buffer` methods the ioredis adapter calls.
 export function createFakeIoredis(initialTime?: number) {
   const fake = new FakeRedis(initialTime)
-  const port = fake.port()
+  const adapter = fake.adapter()
   return Object.assign(fake, {
     defineCommand(name: string, { numberOfKeys = 0 }: { numberOfKeys?: number }) {
       const script = scriptList.find((candidate) => candidate.name === name)!
       Object.assign(fake, {
         [`${name}Buffer`]: (...params: (string | Buffer)[]) => {
           const keys = params.slice(0, numberOfKeys).map(String) as [string, ...string[]]
-          return port.run(script, keys, params.slice(numberOfKeys))
+          return adapter.run(script, keys, params.slice(numberOfKeys))
         },
       })
     },
@@ -292,12 +292,12 @@ export function createFakeIoredis(initialTime?: number) {
 // reply NOSCRIPT until first sent with EVAL, as after a SCRIPT FLUSH.
 export function createFakeNodeRedis(initialTime?: number) {
   const fake = new FakeRedis(initialTime)
-  const port = fake.port()
+  const adapter = fake.adapter()
   const loaded = new Map<string, Script>()
   const client = {
     async sendCommand(args: readonly (string | Buffer)[]) {
       const [command, target, numberOfKeys, ...rest] = args
-      if (command === 'GET') return port.get(String(target))
+      if (command === 'GET') return adapter.get(String(target))
       if (command === 'SET') return fake.set(String(target), args[2]!, ...args.slice(3))
       if (command === 'UNLINK') return fake.unlink(args.slice(1).map(String))
       let script: Script | undefined
@@ -310,7 +310,7 @@ export function createFakeNodeRedis(initialTime?: number) {
       }
       if (!script) throw new Error(`FakeNodeRedis does not support ${String(command)}`)
       const keys = rest.slice(0, Number(numberOfKeys)).map(String) as [string, ...string[]]
-      return port.run(script, keys, rest.slice(Number(numberOfKeys)))
+      return adapter.run(script, keys, rest.slice(Number(numberOfKeys)))
     },
   }
   return client satisfies SwrNodeRedisClient
