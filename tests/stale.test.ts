@@ -2,15 +2,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { SwrTimeoutError, SwrValidationError } from '../src/index.ts'
-import { isPending, setup } from './helpers/setup.ts'
+import { isPending, setup, valueAndSource } from './helpers/setup.ts'
 
 test('staleWait 0 returns stale even when the refresh settles at once', async (t) => {
   const { swr, peer, source } = setup(t)
   await peer.stale('k', 'old')
   const cache = swr.cache({ key: 'k', fetch: source('new') })
 
-  const { value, source: from } = await cache.getWithMeta()
-  assert.deepEqual({ value, from }, { value: 'old', from: 'redis' })
+  assert.deepEqual(await valueAndSource(cache.getWithMeta()), { value: 'old', source: 'redis' })
   await swr.drain()
   assert.equal(await peer.read('k'), 'new')
 })
@@ -73,8 +72,10 @@ test('a refresh within a per-call staleWait returns the fetched value', async (t
   await peer.stale('k', 'old')
   const cache = swr.cache({ key: 'k', fetch: source('new') })
 
-  const { value, source: from } = await cache.getWithMeta(undefined, { staleWait: 0.5 })
-  assert.deepEqual({ value, from }, { value: 'new', from: 'fetch' })
+  assert.deepEqual(await valueAndSource(cache.getWithMeta(undefined, { staleWait: 0.5 })), {
+    value: 'new',
+    source: 'fetch',
+  })
 })
 
 test('a refresh slower than staleWait returns stale and keeps refreshing', async (t) => {
@@ -88,8 +89,7 @@ test('a refresh slower than staleWait returns stale and keeps refreshing', async
   await tick(499)
   assert.equal(await isPending(pending), true)
   await tick(1)
-  const { value, source: from } = await pending
-  assert.deepEqual({ value, from }, { value: 'old', from: 'redis' })
+  assert.deepEqual(await valueAndSource(pending), { value: 'old', source: 'redis' })
   assert.equal(await isPending(swr.drain()), true)
   call.resolve('new')
   await swr.drain()
@@ -133,8 +133,7 @@ test('serverless without waitUntil ignores staleWait and waits for its refresh',
   await tick(500)
   assert.equal(await isPending(pending), true)
   call.resolve('new')
-  const { value, source: from } = await pending
-  assert.deepEqual({ value, from }, { value: 'new', from: 'fetch' })
+  assert.deepEqual(await valueAndSource(pending), { value: 'new', source: 'fetch' })
 })
 
 test('serverless with waitUntil honours staleWait', async (t) => {
@@ -182,8 +181,7 @@ test('a winner whose stale snapshot expires during staleWait waits for its refre
   await tick(500)
   assert.equal(await isPending(pending), true)
   call.resolve('new')
-  const { value, source: from } = await pending
-  assert.deepEqual({ value, from }, { value: 'new', from: 'fetch' })
+  assert.deepEqual(await valueAndSource(pending), { value: 'new', source: 'fetch' })
   assert.deepEqual(events.labels(), ['fetch:stale:ok', 'get:fetch'])
 })
 

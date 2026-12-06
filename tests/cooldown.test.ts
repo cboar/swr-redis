@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { SwrTimeoutError } from '../src/index.ts'
-import { setup } from './helpers/setup.ts'
+import { setup, valueAndSource } from './helpers/setup.ts'
 
 test('cold fetch failure rethrows and starts a cooldown', async (t) => {
   const { swr, peer, source, events } = setup(t)
@@ -124,8 +124,7 @@ test('a timed-out stale refresh serves stale without asking isFatal', async (t) 
   const pending = cache.getWithMeta()
   await fetch.held()
   await tick(1000)
-  const { value, source: from } = await pending
-  assert.deepEqual({ value, from }, { value: 'old', from: 'redis' })
+  assert.deepEqual(await valueAndSource(pending), { value: 'old', source: 'redis' })
   assert.equal(await peer.lockState('k'), 'cooldown')
   assert.deepEqual(events.labels(), ['fetch:stale:failed', 'get:redis:stale'])
 })

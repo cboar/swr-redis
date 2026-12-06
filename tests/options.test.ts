@@ -9,9 +9,6 @@ import {
   resolveCompression,
 } from '../src/options.ts'
 import type { SwrSharedOptions } from '../src/types.ts'
-import { createFakeRedis } from './fake-redis.ts'
-import { createTestClient } from './helpers/client.ts'
-import { useRedisClock } from './helpers/clock.ts'
 import { testCodec } from './helpers/envelope.ts'
 import { setup, valueAndSource } from './helpers/setup.ts'
 
@@ -83,69 +80,34 @@ const INVALID_OPTION_CASES = [
 ]
 
 test('invalid options are rejected on the client and on a cache', () => {
-  const redis = createFakeRedis()
-  const baseClient = createTestClient({ redis })
-
+  const client = resolveClientOptions({ codec: testCodec })
   for (const { label, options, expectedFragment } of INVALID_OPTION_CASES) {
     assert.throws(
-      () => createTestClient({ redis, ...options }),
+      () => resolveClientOptions({ codec: testCodec, ...options }),
       (err: unknown) => err instanceof SwrValidationError && err.message.includes(expectedFragment),
       `Expected client validation failure for ${label}`,
     )
 
     assert.throws(
-      () => baseClient.cache({ key: 'k', fetch: async () => 'v', ...options }),
+      () => resolveCacheOptions(client, { key: 'k', fetch: async () => 'v', ...options }),
       (err: unknown) => err instanceof SwrValidationError && err.message.includes(expectedFragment),
       `Expected cache override validation failure for ${label}`,
     )
   }
 })
 
-test('empty prefixes, cache names and keys are rejected', async () => {
-  const redis = createFakeRedis()
+test('empty prefixes, cache names and keys are rejected', async (t) => {
+  const { swr } = setup(t)
   const rejects = (fragment: string) => (err: unknown) =>
     err instanceof SwrValidationError && err.message.includes(fragment)
 
-  assert.throws(() => createTestClient({ redis, prefix: '' }), rejects('prefix'))
-  const swr = createTestClient({ redis })
+  assert.throws(() => resolveClientOptions({ codec: testCodec, prefix: '' }), rejects('prefix'))
   assert.throws(() => swr.cache({ name: '', key: 'k', fetch: async () => 'v' }), rejects('name'))
   assert.throws(() => swr.cache({ key: '', fetch: async () => 'v' }), rejects('key'))
   const dynamic = swr.cache({ key: () => '', fetch: async () => 'v' })
   assert.throws(() => dynamic.key(), rejects('key'))
   await assert.rejects(dynamic.get(), rejects('key'))
   await assert.rejects(swr.invalidateKeys(['']), rejects('key'))
-})
-
-// setup() wires its own client, so these two cover the wiring of createSwrClientFrom.
-test('a client built outside setup() invalidates the keys it is given', async () => {
-  const redis = createFakeRedis()
-  const swr = createTestClient({ redis })
-  let fetches = 0
-  const cache = swr.cache({ key: 'k', fetch: async () => ++fetches })
-  await cache.get()
-
-  await swr.invalidateKeys(['k'])
-  assert.equal(await cache.get(), 2)
-})
-
-test('a serverless client built outside setup() hands a refresh to waitUntil', async (t) => {
-  const redis = createFakeRedis(1000)
-  useRedisClock(t, redis)
-  const tracked: Promise<unknown>[] = []
-  const swr = createTestClient({
-    redis,
-    runtime: 'serverless',
-    ttl: 1,
-    waitUntil: (promise) => tracked.push(promise),
-  })
-  const cache = swr.cache({ key: 'k', fetch: async () => 'new' })
-  await cache.set(undefined, 'old')
-  redis.advanceTime(1500)
-
-  // Without waitUntil, a serverless caller waits for its refresh.
-  assert.equal(await cache.get(), 'old')
-  assert.equal(tracked.length, 1)
-  await swr.drain()
 })
 
 test('invalidateKeys checks every key before evicting any', async (t) => {
@@ -160,52 +122,38 @@ test('invalidateKeys checks every key before evicting any', async (t) => {
 })
 
 test('ttl and stale merged across client and cache stay under the Redis TTL cap', () => {
-  const redis = createFakeRedis()
   const halfMaxPlusOne = Math.floor(Number.MAX_SAFE_INTEGER / 2000) + 1
+  const fetch = async () => 'v'
 
-  const clientWithHighTtl = createTestClient({ redis, ttl: halfMaxPlusOne })
+  const clientWithHighTtl = resolveClientOptions({ codec: testCodec, ttl: halfMaxPlusOne })
   assert.throws(
-    () =>
-      clientWithHighTtl.cache({
-        key: 'cross-ttl-high-stale',
-        stale: halfMaxPlusOne,
-        fetch: async () => 'v',
-      }),
+    () => resolveCacheOptions(clientWithHighTtl, { key: 'k', stale: halfMaxPlusOne, fetch }),
     SwrValidationError,
   )
-  clientWithHighTtl.cache({
-    key: 'cross-ttl-no-stale',
-    stale: 0,
-    fetch: async () => 'v',
-  })
+  resolveCacheOptions(clientWithHighTtl, { key: 'k', stale: 0, fetch })
 
-  const clientWithHighStale = createTestClient({
-    redis,
+  const clientWithHighStale = resolveClientOptions({
+    codec: testCodec,
     stale: Math.floor(Number.MAX_SAFE_INTEGER / 2000),
   })
   assert.throws(
-    () =>
-      clientWithHighStale.cache({
-        key: 'cross-mult-high-ttl',
-        ttl: halfMaxPlusOne,
-        fetch: async () => 'v',
-      }),
+    () => resolveCacheOptions(clientWithHighStale, { key: 'k', ttl: halfMaxPlusOne, fetch }),
     SwrValidationError,
   )
-  clientWithHighStale.cache({
-    key: 'cross-mult-max-ttl',
+  resolveCacheOptions(clientWithHighStale, {
+    key: 'k',
     ttl: Math.floor(Number.MAX_SAFE_INTEGER / 2000),
-    fetch: async () => 'v',
+    fetch,
   })
 
   // A callback ttl is always positive, so an oversized stale alone fails every write.
   assert.throws(
     () =>
-      createTestClient({ redis }).cache({
-        key: 'callback-ttl-oversized-stale',
+      resolveCacheOptions(resolveClientOptions({ codec: testCodec }), {
+        key: 'k',
         ttl: () => 1,
         stale: Math.floor(Number.MAX_SAFE_INTEGER / 1000) + 1,
-        fetch: async () => 'v',
+        fetch,
       }),
     SwrValidationError,
   )
@@ -225,11 +173,9 @@ for (const { name, options } of [
 }
 
 test('invalid memory options are rejected', () => {
-  const redis = createFakeRedis()
-
   for (const maxEntries of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
     assert.throws(
-      () => createTestClient({ redis, memory: { maxEntries } }),
+      () => resolveClientOptions({ codec: testCodec, memory: { maxEntries } }),
       (err: unknown) =>
         err instanceof SwrValidationError && err.message.includes('memory.maxEntries'),
       `Expected failure for memory.maxEntries=${String(maxEntries)}`,
@@ -238,7 +184,7 @@ test('invalid memory options are rejected', () => {
 
   for (const maxTtl of [0, -5, NaN, Infinity, -Infinity]) {
     assert.throws(
-      () => createTestClient({ redis, memory: { maxTtl } }),
+      () => resolveClientOptions({ codec: testCodec, memory: { maxTtl } }),
       (err: unknown) => err instanceof SwrValidationError && err.message.includes('memory.maxTtl'),
       `Expected failure for memory.maxTtl=${String(maxTtl)}`,
     )
@@ -246,8 +192,6 @@ test('invalid memory options are rejected', () => {
 })
 
 test('boundary values are accepted on the client and on a cache', () => {
-  const redis = createFakeRedis()
-
   const boundaryOptions = [
     {
       ttl: 0.1,
@@ -281,22 +225,18 @@ test('boundary values are accepted on the client and on a cache', () => {
     },
   ]
 
-  for (const [idx, options] of boundaryOptions.entries()) {
-    const client = createTestClient({
-      redis,
+  for (const options of boundaryOptions) {
+    const client = resolveClientOptions({
+      codec: testCodec,
       memory: { maxEntries: 1, maxTtl: 0.1 },
       ...options,
     })
-    client.cache({
-      key: `boundary-${idx}`,
-      fetch: async () => 'ok',
-      ...options,
-    })
+    resolveCacheOptions(client, { key: 'k', fetch: async () => 'ok', ...options })
   }
 
   // A dynamic ttl callback is accepted without being invoked at registration time.
-  createTestClient({ redis }).cache({
-    key: 'dynamic-ttl-config',
+  resolveCacheOptions(resolveClientOptions({ codec: testCodec }), {
+    key: 'k',
     ttl: () => assert.fail('ttl callback must not run at registration'),
     fetch: async () => 'ok',
   })

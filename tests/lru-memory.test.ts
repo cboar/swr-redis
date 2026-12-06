@@ -85,7 +85,7 @@ test('settle: of two overlapping writes the first populates, the second evicts',
   assert.equal(memory.versionCount, 0)
 })
 
-test('settle: a read begun before a settled write cannot populate, a later can', () => {
+test('settle: a read begun before a settled write cannot populate, but a later read can', () => {
   const memory = createLruMemory()
   const older = memory.beginRead('key')
   memory.settle(memory.beginWrite({ key: 'key' }), 'evict')

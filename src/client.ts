@@ -8,13 +8,11 @@ import type { SwrCache, SwrCacheOptions, SwrClient, SwrClientOptions } from './t
 
 export function createSwrClient(options: SwrClientOptions): SwrClient {
   const { redis, ...rest } = options
-  return createSwrClientFrom(toRedisPort(redis), rest)
+  return wireClient(toRedisPort(redis), rest).swr
 }
 
-export function createSwrClientFrom(
-  redis: RedisPort,
-  options: Omit<SwrClientOptions, 'redis'>,
-): SwrClient {
+/** Builds a client on a port. Tests use it to reach the internals behind the client. */
+export function wireClient(redis: RedisPort, options: Omit<SwrClientOptions, 'redis'>) {
   const { onEvent, waitUntil, ...config } = options
   const resolved = resolveClientOptions(config)
   const internals = createClientInternals({
@@ -26,7 +24,7 @@ export function createSwrClientFrom(
     waitUntil,
   })
 
-  return {
+  const swr: SwrClient = {
     cache<T = unknown, Context = void>(
       cacheOptions: SwrCacheOptions<T, Context>,
     ): SwrCache<T, Context> {
@@ -47,6 +45,7 @@ export function createSwrClientFrom(
 
     drain: () => internals.drain(),
   }
+  return { swr, internals }
 }
 
 interface ClientInternalsInit {

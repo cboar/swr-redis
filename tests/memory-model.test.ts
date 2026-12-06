@@ -477,7 +477,7 @@ for (const faults of FAULTS) {
   for (const order of ORDERS) {
     for (const stale of Object.keys(STALE_HANDLING) as StaleHandling[]) {
       const firstSeed = ++configIndex * 1000
-      test(`Memory model: ${stale} refresh, ${order}, ${faults}`, async (t) => {
+      test(`memory model with ${stale} refresh, ${order}, ${faults}`, async (t) => {
         const stats: Stats = {
           memoryHits: 0,
           staleHits: 0,

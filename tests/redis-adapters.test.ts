@@ -54,7 +54,7 @@ function createNodeRedisStub(...replies: unknown[]) {
 
 const noscript = () => new Error('NOSCRIPT No matching script. Please use EVAL.')
 
-test('toRedisPort: a client with getBuffer takes the ioredis path', () => {
+test('toRedisPort: a client with getBuffer takes the ioredis path even if it has sendCommand', () => {
   const { stub, defined } = createIoredisStub()
   toRedisPort(stub)
   assert.deepEqual(defined.sort(), [

@@ -4,6 +4,8 @@ Build a client with `setup()` from `tests/helpers/setup.ts`. It also injects Red
 
 Put a new test in the file that owns its mechanism, and update this table when a test file is added or renamed.
 
+`memory-model.test.ts` holds the memory race guarantee, and `memory.test.ts` holds readable examples of it. Add race variants to the model, not to `memory.test.ts`.
+
 | File                        | Owns                                                                                                         |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `read.test.ts`              | cold miss, hit sources, `getWithMeta`, writer-owned deadlines, ttl callback inputs, `SwrNoCache` basics      |
@@ -26,4 +28,4 @@ Put a new test in the file that owns its mechanism, and update this table when a
 | `lru-memory.test.ts`        | the `LruMemory` store                                                                                        |
 | `memory-model.test.ts`      | random operation sequences against a model of the memory guarantee                                           |
 
-`npm run check:tests` checks test names, fault injection and timers. `tests/integration/` runs against real Redis with `npm run test:integration`.
+`npm run check:tests` checks test names, fault injection and timers. `tests/integration/` runs against real Redis with `npm run test:integration`, building clients with `createTestClient` from `tests/helpers/client.ts`.

@@ -1,17 +1,13 @@
 import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import { SwrCacheImpl } from '../../src/cache.ts'
-import { createClientInternals } from '../../src/client.ts'
-import { createEventEmitter } from '../../src/events.ts'
-import { createRedisKeys, requireNonEmpty, type RedisKeys } from '../../src/keys.ts'
+import { wireClient } from '../../src/client.ts'
+import type { RedisKeys } from '../../src/keys.ts'
 import { COOLDOWN_MARKER, isCooldownMarker, SCRIPTS, type Script } from '../../src/lock.ts'
-import { disabledMemory, LruMemory } from '../../src/memory.ts'
-import { resolveClientOptions, type ResolvedClientOptions } from '../../src/options.ts'
+import { LruMemory } from '../../src/memory.ts'
+import type { ResolvedClientOptions } from '../../src/options.ts'
 import type { RedisPort } from '../../src/redis.ts'
 import type {
-  SwrCacheOptions,
-  SwrClient,
   SwrClientOptions,
   SwrEntryTiming,
   SwrEvent,
@@ -31,7 +27,7 @@ type SetupOptions = Omit<SwrClientOptions, 'redis' | 'codec' | 'onEvent'> &
  * controllable source and recorded events. Teardown releases parked work, drains the client and
  * checks that memory leaked no key versions.
  */
-export function setup(t: TestContext, { timers = false, waitUntil, ...config }: SetupOptions = {}) {
+export function setup(t: TestContext, { timers = false, ...config }: SetupOptions = {}) {
   const fake = new FakeRedis(1000)
   useRedisClock(t, fake)
   if (timers) {
@@ -39,36 +35,16 @@ export function setup(t: TestContext, { timers = false, waitUntil, ...config }: 
     // Removes poll jitter.
     t.mock.method(Math, 'random', () => 0)
   }
-  const options = resolveClientOptions({ pollInterval: 0.001, codec: testCodec, ...config })
-  const keys = createRedisKeys(options.prefix)
-  const memory = options.memory && new LruMemory(options.memory)
   const recorder = recordEvents()
-  const redis = faultyPort(fake.port(), keys)
-  const internals = createClientInternals({
-    redis: redis.port,
-    keys,
-    memory: memory || disabledMemory,
-    options,
-    emit: createEventEmitter(recorder.onEvent),
-    waitUntil,
+  // The port reads the keys lazily, since they come from the client it is passed to.
+  const redis = faultyPort(fake.port(), () => internals.keys)
+  const { swr, internals } = wireClient(redis.port, {
+    pollInterval: 0.001,
+    codec: testCodec,
+    ...config,
+    onEvent: recorder.onEvent,
   })
-  const swr: SwrClient = {
-    cache<T, Context>(cacheOptions: SwrCacheOptions<T, Context>) {
-      const impl = new SwrCacheImpl(internals, cacheOptions)
-      return {
-        get: impl.get.bind(impl),
-        getWithMeta: impl.getWithMeta.bind(impl),
-        set: impl.set.bind(impl),
-        invalidate: impl.invalidate.bind(impl),
-        key: impl.key.bind(impl),
-      }
-    },
-    async invalidateKeys(keys) {
-      for (const key of keys) requireNonEmpty(key, 'key')
-      await internals.invalidate(keys, options.failureStrategy)
-    },
-    drain: () => internals.drain(),
-  }
+  const { keys, memory, options } = internals
   const source = createSource()
 
   // Must not wait on timers: under mock timers nothing advances them after the test body.
@@ -78,7 +54,9 @@ export function setup(t: TestContext, { timers = false, waitUntil, ...config }: 
     // Lets untracked callers of a failed gate reach their cleanup before drain() looks.
     await setImmediate()
     await internals.drain()
-    if (memory) assert.equal(memory.versionCount, 0, 'leaked memory key versions')
+    if (memory instanceof LruMemory) {
+      assert.equal(memory.versionCount, 0, 'leaked memory key versions')
+    }
     assert.equal(source.extraCalls(), 0, 'source called more times than it has steps')
   })
 
@@ -153,13 +131,14 @@ const commandOf = (script: Script) =>
     (cmd) => SCRIPTS[cmd].name === script.name,
   )!
 
-function faultyPort(inner: RedisPort, keys: RedisKeys) {
+function faultyPort(inner: RedisPort, keysOf: () => RedisKeys) {
   const counts = new Map<Command, number>()
   let rules: Rule[] = []
   const gates = new Set<(err: Error) => void>()
 
   async function call<R>(cmd: Command, redisKeys: readonly string[], execute: () => Promise<R>) {
     counts.set(cmd, (counts.get(cmd) ?? 0) + 1)
+    const keys = keysOf()
     const touches = (key: string) =>
       redisKeys.includes(keys.data(key)) || redisKeys.includes(keys.lock(key))
     // A rule that is still skipping passes the call on to later rules.

@@ -28,8 +28,7 @@ test('a cold waiter reads the value the winner commits', async (t) => {
   call.resolve('v')
   await tick(1)
   assert.equal((await winner).source, 'fetch')
-  const { value, source: from } = await waiter
-  assert.deepEqual({ value, from }, { value: 'v', from: 'redis' })
+  assert.deepEqual(await valueAndSource(waiter), { value: 'v', source: 'redis' })
   assert.equal(await peer.lockState('k'), 'free')
 })
 
@@ -258,8 +257,7 @@ test('a waiter whose stale snapshot expires continues as a cold waiter', async (
   const call = await fetch.held()
   assert.equal(await isPending(pending), true)
   call.resolve('new')
-  const { value, source: from } = await pending
-  assert.deepEqual({ value, from }, { value: 'new', from: 'fetch' })
+  assert.deepEqual(await valueAndSource(pending), { value: 'new', source: 'fetch' })
   assert.deepEqual(events.labels(), ['fetch:miss:ok', 'get:fetch'])
 })
 
