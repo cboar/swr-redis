@@ -1,6 +1,6 @@
 import { SwrValidationError } from './errors.ts'
 import { requireNonEmpty } from './keys.ts'
-import type { SwrCacheOptions, SwrClientOptions, SwrCodec, SwrSharedOptions } from './types.ts'
+import type { SwrCacheOptions, SwrClientOptions, SwrSharedOptions } from './types.ts'
 
 export const DEFAULTS = {
   prefix: 'default',
@@ -84,8 +84,7 @@ export function resolveCacheOptions<T, Context>(
     pollIntervalMs: toMs(cache.pollInterval ?? shared.pollInterval ?? DEFAULTS.pollInterval),
     compression: resolveCompression(cache.compression ?? shared.compression),
     isFatal: cache.isFatal ?? shared.isFatal,
-    // The client codec serves every cache, so T can't be checked here.
-    codec: cache.codec ?? (client.codec as SwrCodec<T>),
+    codec: cache.codec ?? client.codec,
     memoryEnabled: client.memory !== undefined && cache.memory !== false,
   }
 }

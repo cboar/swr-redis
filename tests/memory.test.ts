@@ -179,7 +179,7 @@ test('valueMode original decodes nothing on write', async (t) => {
 
 const bytes = {
   encode: (value: unknown) => value as Uint8Array,
-  decode: (data: Uint8Array) => data,
+  decode: <T>(data: Uint8Array) => data as T,
 }
 
 test('memory keeps a compact copy of a small value read from Redis', async (t) => {

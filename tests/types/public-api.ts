@@ -103,7 +103,7 @@ expectType<Promise<{ id: string }>>(
   swr.cache({ key: (id: string) => `profile:${id}`, fetch: fetchProfile }).get('u'),
 )
 
-// Codecs: client-level codecs are universal; cache codecs must match the value type (encode is contravariant).
+// Codecs: client-level codecs are generic; cache codecs must match the value type (encode is contravariant).
 const mapCodec: SwrCodec<Map<string, number>> = {
   encode: (value) => Buffer.from(JSON.stringify([...value])),
   decode: (bytes) => new Map(JSON.parse(Buffer.from(bytes).toString())),
@@ -112,13 +112,16 @@ const stringCodec: SwrCodec<string> = {
   encode: (value) => Buffer.from(value),
   decode: (bytes) => Buffer.from(bytes).toString(),
 }
-const universalCodec: SwrCodec<unknown> = {
+const genericCodec: SwrGenericCodec = {
   encode: (value) => Buffer.from(JSON.stringify(value ?? null)),
   decode: (bytes) => JSON.parse(Buffer.from(bytes).toString()),
 }
-createSwrClient({ redis, codec: universalCodec, compression: { level: 3, minBytes: 128 } })
-// @ts-expect-error Narrow value codec cannot be passed as client-wide universal codec.
+createSwrClient({ redis, codec: genericCodec, compression: { level: 3, minBytes: 128 } })
+// @ts-expect-error Narrow value codec cannot be passed as client-wide generic codec.
 createSwrClient({ redis, codec: mapCodec })
+declare const unknownCodec: SwrCodec<unknown>
+// @ts-expect-error A codec whose decode returns unknown is not generic.
+createSwrClient({ redis, codec: unknownCodec })
 expectType<Promise<Map<string, number>>>(
   swr.cache({ key: 'map', codec: mapCodec, fetch: async () => new Map([['a', 1]]) }).get(),
 )
