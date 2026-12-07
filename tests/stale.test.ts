@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
-import { SwrTimeoutError, SwrValidationError } from '../src/index.ts'
+import { SwrRedisError, SwrTimeoutError, SwrValidationError } from '../src/index.ts'
 import { isPending, setup, valueAndSource } from './helpers/setup.ts'
 
 test('staleWait 0 returns stale even when the refresh settles at once', async (t) => {
@@ -199,6 +199,7 @@ test('a stale caller returns stale at once during a cooldown', async (t) => {
 for (const { name, err, isFatal } of [
   { name: 'a plain error', err: new Error('db down'), isFatal: () => false },
   { name: 'a nested SwrTimeoutError', err: new SwrTimeoutError('nested', 5, 'fetch') },
+  { name: 'a nested SwrRedisError', err: new SwrRedisError('nested', new Error('down')) },
 ]) {
   test(`${name} from a refresh serves stale to the waiting winner`, async (t) => {
     const { swr, peer, source, events } = setup(t, { staleWait: 10, isFatal })
@@ -218,7 +219,7 @@ for (const { name, err, isFatal } of [
     isFatal: (e: unknown) => e instanceof RangeError,
   },
   {
-    name: 'a SwrCacheError',
+    name: 'a SwrValidationError',
     err: new SwrValidationError('contract violation'),
     isFatal: () => false,
   },

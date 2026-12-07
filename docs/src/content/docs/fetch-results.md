@@ -3,30 +3,19 @@ title: Fetch results and batch writes
 description: Read fetch metadata, skip caching individual results with SwrNoCache, and write related keys with SwrWriteBatch.
 ---
 
-A cache's `fetch(context, meta)` returns the value to cache. It can also return
-`new SwrNoCache(value)` to skip caching that result, or
-`new SwrWriteBatch({ primary, ttl?, stale?, secondary? })` to override write
-lifetimes and write related keys from the same fetch. Examples build on `swr`
-from [getting started](/swr-redis/).
+A cache's `fetch(context, meta)` returns a value to cache,
+`new SwrNoCache(value)` to skip caching, or
+`new SwrWriteBatch({ primary, ttl?, stale?, secondary? })` to write related keys
+in the same fetch.
 
 ## Fetch metadata
 
-The second argument to `fetch` is `SwrFetchMeta<Context>`:
-
-| Field | Description |
-| --- | --- |
-| `key` | The cache's `cache.key` function. |
-| `signal` | Library-owned `AbortSignal`: aborts on `fetchTimeout`, or for a fallback fetch once every waiting caller leaves. Never the caller's signal. |
-| `cacheWrite` | `'attempt'` for normal fetches, or `'skip'` during a [fallback fetch](/swr-redis/consistency/#failure-strategies) that writes nothing. |
-
-`'attempt'` does not guarantee the write will land (for instance, if the lock is
-lost or Redis fails). Check `cacheWrite === 'skip'` to avoid work that only
-exists to populate extra cache keys.
+Pass `meta.signal` to your loader so it aborts on `fetchTimeout` or when every
+caller leaves a fallback fetch. Check `meta.cacheWrite === 'skip'` during a
+[fallback fetch](/swr-redis/consistency/#failure-strategies) to skip work that
+only warms secondary keys.
 
 ## Skip caching with `SwrNoCache`
-
-Return `new SwrNoCache(value)` to deliver a value to the caller without caching
-it:
 
 ```ts
 import { SwrNoCache } from 'swr-redis'
@@ -47,16 +36,9 @@ const profileCache = swr.cache<Profile | null, string>({
 })
 ```
 
-Nothing is written to Redis or memory, existing entries are left untouched, the
-lock is released without a cooldown, and the `fetch` event reports success. If
-the caller already detached and returned a stale value, the `SwrNoCache` result
-is discarded.
+Nothing is cached and existing entries stay untouched.
 
 ## Write related keys with `SwrWriteBatch`
-
-Return a `SwrWriteBatch` to cache the primary value along with related entries.
-Each `secondary` entry takes a logical `key` (built with the target cache's
-`cache.key`), a `value`, and optional `ttl`, `stale`, and `codec` overrides:
 
 ```ts
 import { SwrWriteBatch } from 'swr-redis'
@@ -87,33 +69,15 @@ const userGraphCache = swr.cache({
 })
 ```
 
-## Batch TTLs, codecs, and validation
-
-- **TTL and stale precedence.** `batch.ttl` and `batch.stale` override the
-  cache's `ttl` and `stale` for `primary`. Secondary entries inherit the
-  primary's resolved `ttl` and `stale` unless they specify their own (setting a
-  secondary `ttl` alone does not rescale its `stale` window).
-- **Codec precedence.** `primary` uses the producing cache's `codec`. Secondary
-  entries also use it unless they set their own `codec`, so pass the target
-  cache's codec when it differs. TypeScript does not check that a secondary
-  `value` matches its `codec`.
-- **Shared settings.** Every entry in the batch shares the producing cache's
-  `compression` and write timestamp.
-- **Validation.** Invalid keys (empty, duplicate, or containing lone UTF-16
-  surrogates) and invalid `ttl` or `stale` values throw `SwrValidationError`
-  before anything reaches Redis.
-
-## Commit behavior
-
-All entries are encoded first. `primary` is committed under its key's lock, and
-only then are the secondary entries written, in parallel:
-
-- **Not atomic.** A reader may briefly see `primary` without its secondary
-  entries. If the commit fails or the lock was lost, no secondary is written.
-- **Only the primary key is locked.** Secondary keys are not locked, so
-  concurrent writes to a secondary key apply in the order Redis executes them.
-
-Post-fetch write errors follow the normal
-[after-fetch behavior](/swr-redis/consistency/#failure-strategies): the
-caller still receives `primary`, and a `redis` error event names the key that
-failed. A failed secondary leaves `primary` cached.
+- **Lifetimes.** `batch.ttl` and `batch.stale` override the cache defaults for
+  `primary`, and secondary entries inherit `primary`'s resolved `ttl` and
+  `stale` unless they specify their own (each field separately).
+- **Codecs.** Secondary writes default to the producing cache's `codec`, so pass
+  the target cache's `codec` when it differs (TypeScript does not check that
+  `value` matches `codec`).
+- **Not atomic.** `primary` commits first under its lock, and secondary entries
+  are not written if `primary` fails to commit or loses its lock. A secondary
+  write can overwrite a newer value already cached under that key.
+- **Partial write failures.** If any entry fails validation or encoding,
+  nothing is written. If Redis rejects a secondary write, the caller still gets
+  `primary` and a `redis` error event names the failed key.

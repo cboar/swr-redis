@@ -1,8 +1,6 @@
 # swr-redis
 
-Stale-while-revalidate caching in Redis for Node.js, with typed caches, distributed fetch locking, and an optional in-memory LRU cache.
-
-By default, callers get cached values while one process refreshes stale entries. On a miss, one process fetches and concurrent callers wait instead of flooding your database.
+Stale-while-revalidate Redis cache for Node.js and TypeScript. Serve cached values instantly, refresh them in the background, and protect your database from cache stampedes with a distributed fetch lock. Works with ioredis and node-redis on Standalone, Sentinel and Cluster, with an optional in-memory LRU cache.
 
 [Documentation](https://cboar.github.io/swr-redis/) · [npm package](https://www.npmjs.com/package/swr-redis) · [GitHub](https://github.com/cboar/swr-redis)
 
@@ -12,20 +10,12 @@ By default, callers get cached values while one process refreshes stale entries.
 ## Install
 
 ```sh
-npm install swr-redis redis
+npm install swr-redis redis msgpackr
 ```
 
-`ioredis` is fully supported too. Pass an `ioredis` client wherever the examples use `redis`:
+ESM-only, requires Node.js 24+, and works with `redis` (node-redis, after `connect()`) or `ioredis` across Standalone, Sentinel, and Cluster (`msgpackr` is only needed for `msgpackrCodec()`).
 
-```sh
-npm install swr-redis ioredis
-```
-
-Install `msgpackr` as well if you use `msgpackrCodec()` below (`npm install msgpackr`).
-
-## Define a client and cache
-
-In this example, `db` is your application’s data access layer.
+## Quick start
 
 ```ts
 import { createClient } from 'redis'
@@ -54,59 +44,28 @@ const userCache = swr.cache({
   key: (userId: string) => `user:${userId}`,
   fetch: (userId, { signal }): Promise<User | null> => db.getUser(userId, { signal }),
 })
-```
 
-`prefix` namespaces Redis keys. Entries stay fresh for `ttl` seconds and can be served stale for `stale` seconds after that (default `({ ttl }) => ttl * 4`).
-
-## Read and update cached values
-
-TypeScript infers the argument to `get()` from `key` and the return type from `fetch`.
-
-```ts
 const user = await userCache.get('u_123') // User | null
-```
 
-Call `getWithMeta()` when you need the value's source and cache timing alongside the result.
-
-Update the source of truth first, then update the cached value.
-
-```ts
 const updatedUser = await db.updateUser('u_123', { name: 'Ada' })
 await userCache.set('u_123', updatedUser)
+await userCache.invalidate('u_123')
 ```
 
-To let the next read fetch the updated value, call `userCache.invalidate('u_123')` after updating the source. To invalidate several entries, pass an array of their logical keys from `cache.key()` to `swr.invalidateKeys()`.
+## Key behaviors
 
-## Choose a codec
+- **Codec required.** Pass a `codec` to `createSwrClient` (`msgpackr`, `v8`, `bson`, `json`, or a custom codec). See [Codecs](https://cboar.github.io/swr-redis/codecs/).
+- **Stale reads and stampede protection.** Stale reads return immediately while one process refreshes in the background (or wait up to `staleWait`). On a miss, a Redis lock lets one process fetch while concurrent callers wait, so a popular key can't cause a cache stampede.
+- **Lifecycle.** In serverless runtimes, set `runtime: 'serverless'` or pass `waitUntil`. On long-lived servers, call `await swr.drain()` before closing Redis. See [Stale handling](https://cboar.github.io/swr-redis/consistency/#stale-handling).
+- **Redis outages.** Both strategies serve an unexpired stale value when one is available. Otherwise `'availability'` (default) runs one shared direct fetch per key per cache instance without caching, while `'protect-source'` rejects with `SwrRedisError`. See [Failure strategies](https://cboar.github.io/swr-redis/consistency/#failure-strategies).
 
-`createSwrClient` requires a `codec` to serialize cached values for Redis. Built-in entry points cover `msgpackr`, `v8`, `bson`, and `json`, or you can pass a custom `{ encode, decode }` codec. See [Codecs](https://cboar.github.io/swr-redis/codecs/) to pick one.
-
-## Choose how stale entries are refreshed
-
-- By default (`staleWait: 0`, `runtime: 'server'`), stale reads return immediately while one process refreshes in the background.
-- Set `staleWait` (on the client, cache, or `get()`) to wait up to that many seconds for fresh data before falling back to the stale value.
-- In serverless runtimes, set `runtime: 'serverless'` (the refreshing caller waits inline) or pass `waitUntil` to keep background refreshes alive. On long-lived servers, call `await swr.drain()` before closing Redis. [Stale handling & lifecycle](https://cboar.github.io/swr-redis/consistency/#stale-handling)
-
-## Choose what happens when Redis fails
-
-When Redis fails before a fetch, both strategies return an unexpired stale value if one is available. Otherwise, `'availability'` (default) runs one shared direct fetch per key per cache instance without caching, while `failureStrategy: 'protect-source'` rejects the request to limit load on the source. [Failure strategies](https://cboar.github.io/swr-redis/consistency/#failure-strategies)
-
-## Before you deploy
-
-- Include every input that changes the result in the cache key, such as tenant, permission scope, or locale.
-- Version your keys when the cached shape or codec changes.
-- If you enable memory caching, each client has a local copy. Invalidations in another process can leave that copy readable until it expires. [Memory configuration](https://cboar.github.io/swr-redis/configuration/#cache-values-in-memory)
-
-## Compatibility
-
-The package is ESM-only, ships TypeScript declarations, and requires Node.js 24+ and either `redis` (node-redis, after calling `connect()`) or `ioredis`. `msgpackr` is an optional peer dependency for `msgpackrCodec`. Standalone Redis, Redis Sentinel, and Redis Cluster are supported. Your application owns the Redis connection.
+Version your cache keys whenever the cached shape or codec changes, and review the [before you deploy](https://cboar.github.io/swr-redis/#before-you-deploy) checklist before shipping.
 
 ## Documentation
 
-- [Getting started](https://cboar.github.io/swr-redis/): reads, updates, key design, source-first writes, and deployment caveats.
-- [Codecs](https://cboar.github.io/swr-redis/codecs/): built-in codecs (`msgpackr`, `v8`, `bson`, `json`), custom `SwrCodec`, and compression.
-- [Configuration](https://cboar.github.io/swr-redis/configuration/): option defaults and scopes, dynamic TTLs, in-memory LRU caching, and timeouts.
-- [Fetch results](https://cboar.github.io/swr-redis/fetch-results/): fetch metadata, skipping cache writes with `SwrNoCache`, and multi-key writes with `SwrWriteBatch`.
-- [Pagination](https://cboar.github.io/swr-redis/pagination/): offset-paginated caches with optional page prefetching via `swr-redis/pagination`.
-- [Consistency & failures](https://cboar.github.io/swr-redis/consistency/): stale handling, timeouts, `waitUntil` / `drain`, failure strategies, and write ordering.
-- [Observability & errors](https://cboar.github.io/swr-redis/observability/): `onEvent` telemetry, typed error classes, and fatal error handling.
+- [Getting started](https://cboar.github.io/swr-redis/)
+- [Codecs](https://cboar.github.io/swr-redis/codecs/)
+- [Configuration](https://cboar.github.io/swr-redis/configuration/)
+- [Fetch results](https://cboar.github.io/swr-redis/fetch-results/)
+- [Consistency & failures](https://cboar.github.io/swr-redis/consistency/)
+- [Observability & errors](https://cboar.github.io/swr-redis/observability/)

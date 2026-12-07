@@ -107,22 +107,22 @@ test('a cache codec overrides the client codec', async (t) => {
 })
 
 test('class-based codecs keep their this binding on every path', async (t) => {
-  class PrefixCodec<T> {
+  class PrefixCodec {
     readonly prefix: string
     constructor(prefix: string) {
       this.prefix = prefix
     }
-    encode(value: T) {
+    encode(value: unknown) {
       return Buffer.from(this.prefix + JSON.stringify(value))
     }
-    decode(bytes: Uint8Array): T {
+    decode<T>(bytes: Uint8Array): T {
       return JSON.parse(Buffer.from(bytes).toString().slice(this.prefix.length))
     }
   }
-  const { swr, source } = setup(t, { codec: new PrefixCodec<unknown>('client:') })
+  const { swr, source } = setup(t, { codec: new PrefixCodec('client:') })
   const labels = swr.cache({
     key: (id: string) => `label:${id}`,
-    codec: new PrefixCodec<string>('label:'),
+    codec: new PrefixCodec('label:'),
     fetch: source(),
   })
   const counts = swr.cache({ key: (id: string) => `count:${id}`, fetch: source() })
@@ -133,7 +133,7 @@ test('class-based codecs keep their this binding on every path', async (t) => {
       new SwrWriteBatch({
         primary: { ok: true },
         secondary: [
-          { key: labels.key('a'), value: 'heading', codec: new PrefixCodec<string>('label:') },
+          { key: labels.key('a'), value: 'heading', codec: new PrefixCodec('label:') },
           { key: counts.key('a'), value: 3 },
         ],
       }),

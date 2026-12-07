@@ -1,6 +1,6 @@
 ---
-title: Stale-while-revalidate caching in Redis
-description: Get started with swr-redis to define typed Redis caches that serve stale values while one process refreshes them.
+title: Stale-while-revalidate Redis cache for Node.js
+description: Get started with swr-redis, a typed Redis cache for Node.js that serves stale values while one process refreshes them and prevents cache stampedes.
 head:
   - tag: meta
     attrs:
@@ -8,36 +8,24 @@ head:
       content: website
 ---
 
-`swr-redis` caches the results of your data loaders in Redis. When an
-entry goes stale, callers keep getting the cached value while one process
-refreshes it. On a miss, one process fetches and concurrent callers wait instead
-of querying your database in parallel.
+`swr-redis` caches data loader results in Redis. Stale entries are served while
+one process refreshes them, and concurrent misses wait on one fetch instead of
+querying your database in parallel, which prevents cache stampedes.
 
 ## Install
 
 ```sh
-npm install swr-redis redis
+npm install swr-redis redis msgpackr
 ```
 
-`ioredis` is fully supported too. Install it instead and pass an `ioredis`
-client wherever the examples use `redis`:
-
-```sh
-npm install swr-redis ioredis
-```
-
-The example below uses `msgpackrCodec()`, which needs the optional peer
-`msgpackr`. Install it with `npm install msgpackr`. See
-[codecs](/swr-redis/codecs/) for zero-dependency and MongoDB options.
-
-The package is ESM-only, requires Node.js 24 or newer, and supports `redis`
-(node-redis: call `client.connect()` first) or `ioredis`.
-Standalone Redis, Redis Sentinel, and Redis Cluster are supported.
+The package is ESM-only, requires Node.js 24+, and works with `redis`
+(node-redis, after `connect()`) or `ioredis` across Standalone, Sentinel, and
+Cluster (`msgpackr` is optional and only needed for `msgpackrCodec()`, see
+[codecs](/swr-redis/codecs/)).
 
 ## Create a client
 
-A client holds your Redis connection and defaults shared across its caches.
-Create one per connection and prefix.
+Create one client per Redis connection and namespace prefix:
 
 ```ts
 import { createClient } from 'redis'
@@ -57,21 +45,15 @@ const swr = createSwrClient({
 })
 ```
 
-Later examples assume a `redis` client like this one and a `codec` such as
-`msgpackrCodec()`.
-
-`codec` serializes cached values. `prefix` namespaces every key the client
-writes. Use a distinct prefix for each application and environment that shares a
-Redis server. Entries stay fresh for `ttl` seconds and can be served stale for
-`stale` seconds after that (default `({ ttl }) => ttl * 4`).
-
-The client does not open or close `redis`. Close the connection when your
-application shuts down.
+`prefix` isolates every key per app and environment, while `ttl` and `stale`
+set fresh and stale lifetimes in seconds (default `stale` is
+`({ ttl }) => ttl * 4`). Your application owns the `redis` connection and closes
+it on shutdown.
 
 ## Define a cache
 
-Pair a key builder with a loader. In the examples, `db` stands for your
-application's data access layer.
+Pair a key builder with a loader (`name` labels telemetry in
+[observability](/swr-redis/observability/)):
 
 ```ts
 interface User {
@@ -86,33 +68,22 @@ const userCache = swr.cache({
 })
 ```
 
-TypeScript infers the context argument from `key` and the cached value type from
-`fetch`. `name` labels the cache in telemetry events; see
-[observability](/swr-redis/observability/).
-
 For a single-entry cache, pass a string `key`:
 
 ```ts
 const settingsCache = swr.cache({
-  name: 'settings',
   key: 'settings:v1',
-  ttl: 300,
   fetch: () => db.getSettings(),
 })
-
-const settings = await settingsCache.get()
 ```
 
-`get()`, `invalidate()`, and `key()` then take no context argument. Pass
-`undefined` when supplying a second argument, such as
-`settingsCache.set(undefined, value)` or
+`get()`, `invalidate()`, and `key()` then take no arguments, so pass `undefined`
+when supplying a second argument like `settingsCache.set(undefined, value)` or
 `settingsCache.get(undefined, { memory: false })`.
 
 ## Read cached values
 
-`get` returns a fresh cached value, serves stale entries while refreshing (or
-waits up to `staleWait`), or fetches on a miss while concurrent callers wait.
-Pass a `signal` to bound how long a call waits:
+Pass a `signal` to bound how long a call waits without aborting a shared fetch:
 
 ```ts
 const user = await userCache.get('u_123', {
@@ -120,79 +91,36 @@ const user = await userCache.get('u_123', {
 })
 ```
 
-A caller's `signal` cancels only that call; the shared fetch keeps running to
-fill the cache.
-
-Use `getWithMeta()` when you need per-call metadata alongside the value. It
-returns `value`, `source`, and an optional `timing` object.
-
-`source` is `'memory'`, `'redis'` (including stale values), `'fetch'` (this
-call's own fetch under the lock), or `'direct'` (an uncached fallback fetch
-after a Redis failure).
-
-`timing` carries the `cachedAtMs`, `freshUntilMs`, and `expiresAtMs` timestamps
-recorded by the writer. It is omitted for `'direct'` results and for `'fetch'`
-results that do not commit to Redis (`SwrNoCache`, lost locks, or failed
-commits).
-
-```ts
-const { value, source, timing } = await userCache.getWithMeta('u_123')
-res.setHeader('X-Cache', source)
-if (timing) res.setHeader('Age', Math.max(0, Math.floor((Date.now() - timing.cachedAtMs) / 1000)))
-```
+Call `getWithMeta()` when you need `{ value, source, timing }` alongside the
+result (`source` is `'memory'`, `'redis'`, `'fetch'`, or `'direct'`, and
+`timing` is absent when nothing was cached).
 
 ## Update cached values
 
-Always update your source of truth before updating or invalidating the cache:
+Always update your source of truth before calling `set`, `invalidate`, or
+`invalidateKeys`, and don't let `fetch` read from a lagging replica. A fetch
+already in flight can still finish and repopulate the cache after your write or
+invalidation.
 
 ```ts
 const updatedUser = await db.updateUser('u_123', { name: 'Ada' })
 await userCache.set('u_123', updatedUser)
 ```
 
-Or remove the entry so the next read fetches it:
-
-```ts
-await db.updateUser('u_123', { name: 'Ada' })
-await userCache.invalidate('u_123')
-```
-
-To remove multiple keys in one call, pass an array of keys to
-`swr.invalidateKeys` using `cache.key`:
-
-```ts
-await swr.invalidateKeys([userCache.key('u_123'), userCache.key('u_456')])
-```
+Call `userCache.invalidate('u_123')` to remove an entry instead, or
+`swr.invalidateKeys([userCache.key('u_123'), userCache.key('u_456')])` to
+remove several keys at once.
 
 ## Before you deploy
 
-- **Put every input in the key.** Include every value that changes the result,
-  such as tenant, permission scope, locale, or filter.
-- **Version your keys.** Processes sharing a key must use the same `codec`. Bump
-  a version segment (such as `:v2`) when the cached shape or codec changes.
-- **Update the source before the cache.** A concurrent read that started before
-  your `set` or `invalidate` can still fetch and write what it reads. See
-  [write ordering](/swr-redis/consistency/#write-ordering).
-- **Configure serverless runtimes and shutdown.** In serverless runtimes, set
-  `runtime: 'serverless'` or pass `waitUntil` so refreshes aren't frozen after
-  the response. On long-lived servers, call `await swr.drain()` before closing
-  Redis. See
-  [background refresh lifecycle](/swr-redis/consistency/#background-refresh-lifecycle).
-- **Memory caching is per process.** When `memory` is enabled, invalidations in
-  one process do not notify other processes. See
-  [cache values in memory](/swr-redis/configuration/#cache-values-in-memory).
-
-## Next steps
-
-- [Codecs](/swr-redis/codecs/): built-in codecs (`msgpackr`, `v8`, `bson`,
-  `json`), custom `SwrCodec`, and compression.
-- [Configuration](/swr-redis/configuration/): option defaults, dynamic
-  TTLs, in-memory caching, and timeouts.
-- [Fetch results](/swr-redis/fetch-results/): skip caching a result or
-  write related keys from the same fetch.
-- [Pagination](/swr-redis/pagination/): cache offset-paginated queries
-  and prefetch following pages.
-- [Consistency and failures](/swr-redis/consistency/): stale handling,
-  timeouts, failure strategies, and write ordering.
-- [Observability and errors](/swr-redis/observability/): `onEvent`
-  telemetry and typed errors.
+- **Include every input in the key**, such as tenant, permission scope, locale,
+  and filters.
+- **Version your keys.** Bump a version segment like `:v2` whenever the cached
+  shape or codec changes.
+- **Configure lifecycle hooks.** In serverless runtimes set
+  `runtime: 'serverless'` or pass `waitUntil`, and on servers call
+  `await swr.drain()` before closing Redis (see
+  [background refresh lifecycle](/swr-redis/consistency/#background-refresh-lifecycle)).
+- **Memory caching is per process.** Invalidations in one process leave copies
+  in other clients readable until they expire (see
+  [cache values in memory](/swr-redis/configuration/#cache-values-in-memory)).

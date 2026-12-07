@@ -1,4 +1,4 @@
-/** Base class for errors thrown by `swr-redis`. Treated as fatal if thrown from `fetch`, except `SwrTimeoutError`. */
+/** Base class for errors thrown by `swr-redis`. Of these, only `SwrValidationError` is always fatal when thrown from `fetch`. */
 export class SwrCacheError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options)
@@ -7,8 +7,8 @@ export class SwrCacheError extends Error {
 }
 
 export function isFatalError(err: unknown, customIsFatal?: (err: unknown) => boolean) {
-  // A timeout from a nested cache is an ordinary failure; a custom isFatal can still match it.
-  if (err instanceof SwrCacheError && !(err instanceof SwrTimeoutError)) return true
+  // A nested cache's timeout or Redis error is an ordinary failure, but misuse is not.
+  if (err instanceof SwrValidationError) return true
   return customIsFatal?.(err) ?? false
 }
 
@@ -44,7 +44,7 @@ export class SwrRedisError extends SwrCacheError {
   }
 }
 
-/** Thrown when an option, key, `ttl` or `stale` callback result, `SwrWriteBatch`, or pagination input is invalid. */
+/** Thrown when an option, key, `ttl` or `stale` callback result, or `SwrWriteBatch` is invalid. */
 export class SwrValidationError extends SwrCacheError {
   constructor(message: string) {
     super(message)

@@ -116,7 +116,7 @@ export interface SwrClientOptions extends SwrSharedOptions {
         maxTtl?: number
       }
   /** Serializer for every cache on this client. Import one from `swr-redis/codecs/*`. */
-  codec: SwrCodec<unknown>
+  codec: SwrGenericCodec
   /**
    * How values reach callers. Client-wide because caches share memory. Default: `'decoded'`.
    * - `'decoded'`: every value has been through the codec, so fetches, memory hits, and Redis hits

@@ -1,62 +1,49 @@
 ---
-title: Consistency and failure handling
-description: Configure stale handling, timeouts, serverless lifecycles, Redis failure strategies, and write ordering.
+title: Stampede protection and failure handling
+description: How Redis locks prevent cache stampedes, and how to configure stale handling, timeouts, serverless lifecycles, and Redis failure strategies.
 ---
 
-A Redis lock coordinates fetches for each key. On a miss, one caller fetches
-while others wait. When an entry is stale (past `ttl`, before `ttl + stale`),
+A Redis lock coordinates fetches for each key across processes to prevent cache
+stampedes. On a miss, one caller fetches while others wait. When an entry is stale (past `ttl`, before `ttl + stale`),
 `staleWait` and `runtime` control whether callers wait for fresh data or return
-stale immediately. Waiting callers poll only the entry's small header, so a large
-value is downloaded once, when a usable entry lands.
+stale immediately.
 
 ## Stale handling
 
 | Settings | Lock winner | Other callers | Best for |
 | --- | --- | --- | --- |
-| Defaults (`staleWait: 0`, `runtime: 'server'`) | Returns stale immediately; refreshes in background. | Return stale immediately. | Lowest latency on long-lived servers. |
-| `staleWait: 0.5` | Waits up to `0.5s`, then returns stale; refresh continues. | Wait up to `0.5s`, then return stale. | Stricter freshness with a bounded wait. |
-| `runtime: 'serverless'` (no `waitUntil`) | Refreshes inline (ignores `staleWait`). | Return stale (or wait up to `staleWait`). | Serverless runtimes without a keep-alive hook. |
-| `runtime: 'serverless'` + `waitUntil` | Waits up to `staleWait`; hook keeps refresh alive. | Wait up to `staleWait`. | Serverless with a keep-alive hook. |
+| Defaults (`staleWait: 0`, `runtime: 'server'`) | Returns stale immediately and refreshes in the background. | Return stale immediately. | Lowest latency on long-lived servers. |
+| `staleWait: 0.5` | Waits up to `0.5s`, then returns stale while the refresh continues. | Wait up to `0.5s`, then return stale. | Stricter freshness with a bounded wait. |
+| `runtime: 'serverless'` (no `waitUntil`) | Refreshes inline (up to `fetchTimeout`, ignores `staleWait`). | Return stale (or wait up to `staleWait`). | Serverless runtimes without a keep-alive hook. |
+| `runtime: 'serverless'` + `waitUntil` | Waits up to `staleWait`, and the hook keeps the refresh alive. | Wait up to `staleWait`. | Serverless with a keep-alive hook. |
 
-`staleWait` can be set on the client, per cache, or per `get()` call. For
-example, a detail route can pass `staleWait: 0.2` while a listing route sharing
-the same cache passes `staleWait: 0`.
-
-If an attached refresh fails or hits `fetchTimeout` before the stale entry
-expires, the caller receives the stale value. Use
-[`isFatal`](/swr-redis/observability/#mark-fatal-fetch-errors) for errors that
-should reach the waiting winner instead.
-
-In serverless runtimes without a `waitUntil` hook, the lock winner waits for its
-full refresh (up to `fetchTimeout`) even when holding stale data. Provide a
-`waitUntil` hook or size `fetchTimeout` to what the request can afford.
+If a waiting refresh fails or times out while the stale entry is unexpired, the
+caller receives the stale value (unless
+[`isFatal`](/swr-redis/observability/#mark-fatal-fetch-errors) matches the fetch
+error).
 
 ## Timeouts, cancellation, and cooldowns
 
-- **Source limit (`fetchTimeout`).** Every source call, including background
-  refreshes, is bounded by `fetchTimeout` (default `30s`). On expiry,
-  `meta.signal` aborts and late results are discarded. Waiters also wait for at
-  most `fetchTimeout`. Without a usable stale value, callers receive
-  `SwrTimeoutError` (`phase: 'fetch'` or `'wait'`).
+- **Source limit (`fetchTimeout`).** Every fetch (including background
+  refreshes) is bounded by `fetchTimeout` (default `30s`), which aborts
+  `meta.signal` and discards late results. Without usable stale data, callers
+  receive `SwrTimeoutError` (`phase: 'fetch'` or `'wait'`).
 - **Caller deadlines (`signal`).** Pass `signal: AbortSignal.timeout(ms)` to
-  `get()` to bound a request's wait (a cold call without a signal can wait up to
-  `fetchTimeout` and then take over a crashed fetcher's lock for another
-  `fetchTimeout`). Aborting rejects with `signal.reason` (never serves stale)
-  and detaches the caller without aborting the shared fetch, so the cache still
-  fills. Cancellation is checked between Redis commands; set
-  [client timeouts](/swr-redis/configuration/#set-redis-command-timeouts) to
-  bound stalled Redis calls.
-- **Failure cooldown (`failureCooldown`).** When a shared fetch fails or times
-  out, the key rests for `failureCooldown` (default `1s`) so a failing source
-  sees roughly one attempt per cooldown per key across all processes. Waiting
-  callers holding stale data return it immediately; cold waiters keep waiting
-  until the cooldown expires. `set()` and `invalidate()` clear any active
-  cooldown.
+  bound how long a request waits, since a cold caller can exceed one
+  `fetchTimeout` if another process's fetch fails. The signal cancels the
+  caller between steps (rejecting with `signal.reason`, never serving stale,
+  without aborting the shared fetch), while
+  [Redis command timeouts](/swr-redis/configuration/#set-redis-command-timeouts)
+  bound an in-flight command.
+- **Failure cooldown (`failureCooldown`).** After a shared fetch fails or times
+  out, the key rests for `failureCooldown` (default `1s`, `0` disables) so a
+  failing source sees roughly one attempt per cooldown per key across all
+  processes. `set()` and `invalidate()` clear any active cooldown.
 
 ## Background refresh lifecycle
 
 When a refresh can outlive the request, pass `waitUntil` in serverless runtimes
-or call `drain()` before closing Redis on shutdown.
+or call `drain()` before closing Redis on shutdown:
 
 ```ts
 // AWS Lambda (no keep-alive hook): refreshing caller waits inline, bounded by fetchTimeout
@@ -86,47 +73,29 @@ await swr.drain()
 await redis.close() // ioredis: redis.quit()
 ```
 
-Without a `waitUntil` hook in serverless, work left behind after a caller's
-`signal` aborts may freeze once the response is sent; its lock expires after
-`lockTtl` so the next caller retries.
-
 ## Failure strategies
 
-Set `failureStrategy` on the client or per cache to choose how `swr-redis`
-behaves when Redis fails and no stale value can be served:
+Set `failureStrategy` to control behavior when a Redis command fails (such as a
+refused connection, command timeout, or lost reply) and no unexpired stale value
+can be served. Slow source fetches and fetch errors are not Redis failures.
 
 - **`'availability'`** (default) fetches directly from the source without
-  caching the result (returned with `source: 'direct'` from `getWithMeta()`),
-  sharing one in-flight fetch per key within each cache instance (aborted if
-  every attached caller leaves). Failed explicit writes and invalidations
-  resolve.
-- **`'protect-source'`** rejects with `SwrRedisError`, as well as rejecting
-  failed explicit writes and invalidations. See
-  [typed errors](/swr-redis/observability/#errors).
+  caching, sharing one in-flight fetch per key within each cache instance
+  (aborted if every attached caller leaves). Failed explicit writes and
+  invalidations resolve.
+- **`'protect-source'`** rejects with `SwrRedisError`, including on failed
+  explicit writes and invalidations (see
+  [typed errors](/swr-redis/observability/#errors)).
 
-Both strategies report each Redis failure as an `error` event.
+Under both strategies:
 
-Waiting timeouts while Redis is healthy never fall back to direct fetches under
-either strategy. Callers receive stale data if available, or `SwrTimeoutError`.
-Under either strategy, if a refresh or wait fails, an unexpired stale value is
-returned (a failed refresh still reports its failed `fetch` event). If the
-value expires mid-wait or mid-refresh, the call falls back to the cold-miss or
-error path. Cancellation and
-[fatal fetch errors](/swr-redis/observability/#mark-fatal-fetch-errors) still
-reject the caller.
-
-If a successfully prepared fetch result fails to reach Redis, the caller still
-receives the fetched value and `onEvent` reports the failure.
-
-Entries written in an unknown or unsupported format are treated as misses on
-every read path (never served stale): a caller takes the lock, refetches, and
-overwrites the entry while emitting an `unreadable` event.
-
-## Write ordering
-
-Always update your source of truth **before** calling `set`, `invalidate`, or
-`invalidateKeys`.
-
-A concurrent fetch can repopulate the cache after your mutation. Make sure
-`fetch` reads from a source that reflects the update. A lagging replica can
-still return old data.
+- **Failures are always observable.** Every Redis failure emits an `error` event
+  to `onEvent`, so you can alert on Redis issues even when calls still succeed.
+- **Slow fetches do not trigger fallback.** A caller waiting on a slow fetch in
+  another process gets its unexpired stale value if it has one, or a
+  `SwrTimeoutError` once `fetchTimeout` runs out. It never falls back to a
+  direct fetch.
+- **Fetched values are not discarded on write failure.** If writing a freshly
+  fetched value to Redis fails, the caller still receives the value (uncached)
+  and `onEvent` reports the failure. So a successful return does not mean the
+  value was cached.
