@@ -4,8 +4,7 @@ description: Instrument cache activity with onEvent, handle typed error classes,
 ---
 
 Clients report cache activity through `onEvent` and throw typed errors you can
-match with `instanceof`. Examples build on `redis` and `swr` from
-[getting started](/swr-redis/).
+match with `instanceof`.
 
 ## Subscribe to events
 
@@ -41,17 +40,13 @@ const swr = createSwrClient({
 ```
 
 - **Hit rate:** `get` events with `source` `'memory'` or `'redis'` over all
-  `get` events. Callers that waited for another caller's fetch count as Redis
-  hits, and their `durationMs` shows what the wait cost.
+  `get` events (callers that waited on another fetch count as Redis hits).
 - **Stale rate:** `get` events with `stale: true`.
 - **Source load and latency:** `fetch` events by `trigger`, with `direct`
   showing fetches that bypassed Redis.
 - **Failed calls:** classify `err` on failed `get` events with `instanceof`.
 - **Cache health:** `error` events by `reason`, whether or not the caller
   recovered.
-
-`metrics` and `logger` stand for your application's telemetry clients. Errors
-from `onEvent` are ignored.
 
 ## Errors
 
@@ -63,64 +58,46 @@ All library errors extend `SwrCacheError` (which extends `Error`):
 | `SwrRedisError` | Under `'protect-source'`, Redis fails before a fetch with no stale value to serve, or during `set`, `invalidate`, or `invalidateKeys`. | `key`, `keys`, `cause` |
 | `SwrTimeoutError` | The waiting limit (`'wait'`) or `fetchTimeout` (`'fetch'`) expires with no usable stale value to serve. | `key`, `elapsedMs`, `phase` |
 
-Note that `get(ctx, { signal: AbortSignal.timeout(ms) })` rejects with the
-signal's `TimeoutError`, not `SwrTimeoutError`.
+`get(ctx, { signal: AbortSignal.timeout(ms) })` rejects with the signal's
+`TimeoutError`, not `SwrTimeoutError`.
 
 ## Mark fatal fetch errors
 
-When a stale refresh fails while its lock winner is still waiting
-(`staleWait > 0`, or `runtime: 'serverless'` without `waitUntil`), the caller
-receives the stale value by default. Pass `isFatal` to rethrow non-transient
-errors to that waiting caller instead of masking them with stale data (such as
-an upstream schema mismatch or invalid configuration):
+When a refresh fails while its caller is still waiting (`staleWait > 0`, or
+`runtime: 'serverless'` without `waitUntil`), that caller gets the stale value
+by default. Pass `isFatal` to rethrow matching errors to it instead:
 
 ```ts
-import { SwrRedisError, SwrTimeoutError } from 'swr-redis'
-
 const strictUsers = swr.cache({
   name: 'strict-users',
   staleWait: Infinity,
-  failureStrategy: 'protect-source',
   isFatal: (err) => err instanceof SchemaMismatchError,
   key: (id: string) => `user:${id}`,
   fetch: (id, { signal }) => db.getUser(id, { signal }),
 })
-
-try {
-  await strictUsers.get('u_123')
-} catch (err) {
-  if (err instanceof SwrRedisError) {
-    console.error(err.keys, err.cause)
-  } else if (err instanceof SwrTimeoutError) {
-    console.error(err.phase, err.key, err.elapsedMs)
-  }
-  throw err
-}
 ```
 
-A `SwrValidationError` thrown inside `fetch` is always fatal. Other library
-errors from a nested cache, such as `SwrTimeoutError` or `SwrRedisError`, are
-ordinary fetch failures unless `isFatal` matches them. `isFatal` only rejects
-the lock winner while it is still attached. It does not invalidate the entry or
-reject other callers, so don't use it for security boundaries such as revoked
-access.
+`SwrValidationError` thrown in `fetch` is always fatal (other library errors
+from nested caches are ordinary failures unless matched). `isFatal` only rejects
+the caller running the refresh, while it is still attached. Other callers still
+get stale and the entry stays, so it is not a security boundary.
 
 ## Events
 
-`SwrEvent` is a discriminated union on `type`. Every event includes the logical
-`key`, and the cache `name` as `cache` when set. New event types and union
-members may be added, so handlers need a `default` branch.
+`SwrEvent` is a discriminated union on `type`. Every event includes `key`, and
+`cache` when `name` is set.
 
 | `type` | Fields | Emitted when |
 | --- | --- | --- |
-| `'get'` | `durationMs`, `ok`, then `source` and `stale` when `ok`, or `err` | A `get` or `getWithMeta` call settles, once per call, with the caller's outcome and end-to-end latency. `source` matches [`getWithMeta()`](/swr-redis/#read-cached-values), and `stale` is `true` when the returned value is past its fresh deadline. A failed call carries what it threw: `SwrTimeoutError`, `SwrRedisError`, the source's error, or the signal's reason. |
-| `'fetch'` | `durationMs`, `trigger` (`'miss' \| 'stale'`), `direct`, `ok`, plus `err` when not `ok` | A source call settles, once per call, whether or not a caller is still attached. `'stale'` means usable stale data remained when the refresh started. `direct` marks an uncached fallback fetch after a Redis failure. `durationMs` covers the source call and encoding its result, not the Redis write, and encode or validation errors count as failures. |
-| `'error'` | `reason`, `err` (absent for `lock_lost`) | A cache-layer failure (see below), whether the cache recovered or the failure reached the caller. A failed call can report the same failure here and on its `get` event. |
+| `'get'` | `durationMs`, `ok`, `source` and `stale` (if `ok`), or `err` | A `get` or `getWithMeta` call settles (`source` matches [`getWithMeta()`](/swr-redis/#read-cached-values)). |
+| `'fetch'` | `durationMs`, `trigger` (`'miss' \| 'stale'`), `direct`, `ok`, `err` (if not `ok`) | A source call settles, including encoding (`direct` marks an uncached fallback fetch). |
+| `'error'` | `reason`, `err` (absent for `lock_lost`) | A cache-layer failure occurs, whether or not the caller recovered. |
 
 ### Error event reasons
 
-| `reason` | Meaning |
-| --- | --- |
-| `redis` | A Redis command failed under either `failureStrategy`: a read, lock attempt, or poll, a commit or `SwrWriteBatch` secondary write, a lock renewal, release, or cooldown swap, or a `set`, `invalidate`, or `invalidateKeys`. One event per key. |
-| `unreadable` | An entry could not be read: its format is unknown, so it was treated as a miss (`err` is a `SwrCacheError`), or it failed to decode or decompress. |
-| `lock_lost` | The fetch's lock expired or was cleared by `set` or `invalidate` before its write, so the write was skipped. |
+- **`redis`:** a Redis command failed under either `failureStrategy` (one event
+  per key).
+- **`unreadable`:** an entry had an unknown format (treated as a miss) or failed
+  to decode or decompress.
+- **`lock_lost`:** the fetch's lock expired or was cleared by `set` or
+  `invalidate` before its write, so the write was skipped.

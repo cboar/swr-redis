@@ -3,10 +3,9 @@ title: Pagination and prefetching
 description: Cache offset-paginated queries and prefetch the following pages with the same fetch.
 ---
 
-`createSwrPaginatedCache` from `swr-redis/pagination` caches one page per
-key and optionally prefetches following pages with the same fetch. It returns a
-regular `SwrCache<SwrPaginatedPage<TItem>, Context>`. The example builds on
-`swr` from [getting started](/swr-redis/).
+`createSwrPaginatedCache` from `swr-redis/pagination` caches one page per key
+and optionally prefetches following pages in the same fetch. It returns a
+regular `SwrCache<SwrPaginatedPage<TItem>, Context>`.
 
 ## Cache paginated queries
 
@@ -45,44 +44,25 @@ const page0 = await products.get({ categoryId: 'shoes', pageIndex: 0 })
 const page1 = await products.get({ categoryId: 'shoes', pageIndex: 1 })
 ```
 
-Reading page `0` fetches up to 60 items and caches pages `0`, `1`, and `2`, so
-reading page `1` is a cache hit.
-
 Each cached page has the shape `{ docs, pageIndex, pageSize, totalDocs? }`.
 `fetch` can return `{ docs, totalDocs? }`, a plain `TItem[]`, or either wrapped
-in `SwrNoCache`. `totalDocs` is included on cached pages only when `fetch`
-returns it.
+in `SwrNoCache` (`totalDocs` is kept only when returned).
 
 ## Pagination rules
 
-- **Keep `pageIndex` and `pageSize` pure.** Both run to build the key and
-  again inside `fetch`. `pageIndex` is 0-based; `pageSize` can be a number or
-  `(context) => number`.
-- **Build keys from all inputs.** `key({ context, pageIndex, pageSize })` runs
-  for the requested page and every prefetched page. Use `pageIndex` and
-  `pageSize` from the input (not `context`) so prefetched pages get distinct
-  keys, and include every filter and sort field from `context`.
+- **Build keys from all inputs.** Use `pageIndex` and `pageSize` from the `key`
+  input (not `context`) so prefetched pages get distinct keys, and include every
+  filter and sort field from `context`.
 - **Sort with a unique tiebreaker.** End your `ORDER BY` with a unique column
-  such as `id` so tied rows stay in a stable order across queries. Note that
-  offset pagination can still shift rows between pages when rows are inserted or
-  deleted.
-- **Stay within safe integers.** `prefetchPages` defaults to `0`.
-  `pageIndex * pageSize`, `pageSize * (1 + prefetchPages)`, and
-  `pageIndex + prefetchPages` must be safe integers or `SwrValidationError` is
-  thrown.
+  like `id` so tied rows stay stable across queries. Offset pagination can still
+  shift rows between pages when rows are inserted or deleted.
 
 ## Prefetching
 
-When `prefetchPages > 0`, `fetch` receives `skip = pageIndex * pageSize` and
-`limit = pageSize * (1 + prefetchPages)`. The first `pageSize` items form the
-requested page; remaining items are sliced into up to `prefetchPages` additional
-pages and written after it via [`SwrWriteBatch`](/swr-redis/fetch-results/).
-Trailing empty pages are not written.
-
-- All written pages share `totalDocs`, the requested page's `ttl` and `stale`,
-  `codec`, and `compression`.
-- During a [fallback fetch](/swr-redis/consistency/#failure-strategies)
-  (`cacheWrite: 'skip'`), `fetch` receives `limit = pageSize` and returns only
-  the requested page.
-- Returning `SwrNoCache` delivers the requested page and caches none of the
-  pages.
+`prefetchPages` defaults to `0`. When greater than `0`, `fetch` receives
+`skip = pageIndex * pageSize` and `limit = pageSize * (1 + prefetchPages)`.
+Extra items become up to `prefetchPages` non-empty pages, written via
+[`SwrWriteBatch`](/swr-redis/fetch-results/) with the requested page's `ttl`,
+`stale`, and `totalDocs`. Returning `SwrNoCache` caches nothing, and a
+[fallback fetch](/swr-redis/consistency/#failure-strategies) receives
+`limit = pageSize` and returns only the requested page.
