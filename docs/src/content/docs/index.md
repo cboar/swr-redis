@@ -18,7 +18,7 @@ querying your database in parallel, which prevents cache stampedes.
 npm install swr-redis redis msgpackr
 ```
 
-The package is ESM-only, requires Node.js 24+, and works with `redis`
+The package is ESM-only, requires Node.js 22+, and works with `redis`
 (node-redis, after `connect()`) or `ioredis` across Standalone, Sentinel, and
 Cluster (`msgpackr` is optional and only needed for `msgpackrCodec()`, see
 [codecs](/swr-redis/codecs/)).
