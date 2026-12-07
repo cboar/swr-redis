@@ -1,6 +1,8 @@
 {
   "extends": "@tsconfig/node24/tsconfig.json",
   "compilerOptions": {
+    // The node24 base adds ESNext libs that Node 22 lacks.
+    "lib": ["es2024"],
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true,

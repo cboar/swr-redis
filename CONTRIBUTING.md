@@ -2,7 +2,7 @@
 
 ## Development
 
-Run these from the repository root with Node.js 24:
+Run these from the repository root with Node.js 22 or later:
 
 ```sh
 npm run check                    # Format check, typecheck, unit tests, and package test

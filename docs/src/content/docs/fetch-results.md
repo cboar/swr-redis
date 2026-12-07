@@ -12,7 +12,7 @@ in the same fetch.
 
 Pass `meta.signal` to your loader so it aborts on `fetchTimeout` or when every
 caller leaves a fallback fetch. Check `meta.cacheWrite === 'skip'` during a
-[fallback fetch](/swr-redis/consistency/#failure-strategies) to skip work that
+[fallback fetch](/swr-redis/stale-and-failures/#failure-strategies) to skip work that
 only warms secondary keys.
 
 ## Skip caching with `SwrNoCache`
