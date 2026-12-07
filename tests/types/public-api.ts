@@ -16,11 +16,6 @@ import {
   type SwrFetchResult,
   type SwrTimeoutError,
 } from '../../src/index.ts'
-import {
-  createSwrPaginatedCache,
-  type SwrPaginatedCacheOptions,
-  type SwrPaginatedPage,
-} from '../../src/pagination/index.ts'
 import { bsonCodec } from '../../src/codecs/bson.ts'
 import { jsonCodec } from '../../src/codecs/json.ts'
 import { msgpackrCodec } from '../../src/codecs/msgpackr.ts'
@@ -336,69 +331,3 @@ const writes: SwrCacheWrite[] = [
   { key: 'plain', value: 1, ttl: 30 },
 ]
 void writes
-
-// Pagination subpath infers item and context types from pageIndex and fetch.
-interface ArticleQuery {
-  topic: string
-  pageIndex: number
-}
-const articles = createSwrPaginatedCache(swr, {
-  pageSize: 10,
-  prefetchPages: 2,
-  pageIndex: (ctx: ArticleQuery) => ctx.pageIndex,
-  key: (input) => {
-    expectType<{ context: ArticleQuery; pageIndex: number; pageSize: number }>(input)
-    return `articles:${input.context.topic}:${input.pageIndex}:${input.pageSize}`
-  },
-  fetch: async (ctx, range, meta) => {
-    expectType<number>(range.limit)
-    expectType<'attempt' | 'skip'>(meta.cacheWrite)
-    if (ctx.pageIndex === 0) return new SwrNoCache({ docs: [{ id: '1' }], totalDocs: 1 })
-    return { docs: [{ id: '2' }], totalDocs: 2 }
-  },
-})
-expectType<SwrCache<SwrPaginatedPage<{ id: string }>, ArticleQuery>>(articles)
-const arrayPages = createSwrPaginatedCache(swr, {
-  pageSize: 5,
-  pageIndex: (ctx: { page: number }) => ctx.page,
-  key: ({ pageIndex: p, pageSize: s }) => `arr:${p}:${s}`,
-  ttl: ({ context, value }) => {
-    expectType<{ page: number }>(context)
-    return value.docs.length === 0 ? 5 : 60
-  },
-  fetch: async () => [{ id: 1 }],
-})
-expectType<Promise<SwrPaginatedPage<{ id: number }>>>(arrayPages.get({ page: 0 }))
-createSwrPaginatedCache(swr, {
-  pageSize: 10,
-  pageIndex: (ctx: { page: number }) => ctx.page,
-  key: ({ pageIndex: p, pageSize: s }) => `invalid:${p}:${s}`,
-  // @ts-expect-error Primitive fetch result does not satisfy SwrPaginationData | SwrNoCache.
-  fetch: async () => 42,
-})
-
-createSwrPaginatedCache(swr, {
-  pageSize: 10,
-  pageIndex: (ctx: { page: number }) => ctx.page,
-  // @ts-expect-error key takes one input object, not positional arguments.
-  key: (_ctx: { page: number }, p: number, s: number) => `positional:${p}:${s}`,
-  fetch: async () => [1],
-})
-
-// Pagination options default to a void context.
-const voidPages: SwrPaginatedCacheOptions<string> = {
-  pageSize: 10,
-  pageIndex: () => 0,
-  key: ({ pageIndex: p }) => `void:${p}`,
-  fetch: async (_context, range) => [String(range.skip)],
-}
-expectType<Promise<SwrPaginatedPage<string>>>(createSwrPaginatedCache(swr, voidPages).get())
-expectType<Promise<SwrPaginatedPage<string>>>(
-  createSwrPaginatedCache(swr, {
-    pageSize: 10,
-    pageIndex: () => 0,
-    key: ({ pageIndex: p }) => `inferred-void:${p}`,
-    fetch: async () => ['a'],
-  }).get(),
-)
-expectType<Promise<SwrPaginatedPage<string>>>(createSwrPaginatedCache<string>(swr, voidPages).get())

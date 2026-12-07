@@ -67,6 +67,5 @@ Version your cache keys whenever the cached shape or codec changes, and review t
 - [Codecs](https://cboar.github.io/swr-redis/codecs/)
 - [Configuration](https://cboar.github.io/swr-redis/configuration/)
 - [Fetch results](https://cboar.github.io/swr-redis/fetch-results/)
-- [Pagination](https://cboar.github.io/swr-redis/pagination/)
 - [Consistency & failures](https://cboar.github.io/swr-redis/consistency/)
 - [Observability & errors](https://cboar.github.io/swr-redis/observability/)

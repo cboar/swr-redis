@@ -54,7 +54,7 @@ All library errors extend `SwrCacheError` (which extends `Error`):
 
 | Class | Thrown when | Useful fields |
 | --- | --- | --- |
-| `SwrValidationError` | An option, key, `ttl` or `stale` callback result, `SwrWriteBatch`, or pagination input is invalid. | |
+| `SwrValidationError` | An option, key, `ttl` or `stale` callback result, or `SwrWriteBatch` is invalid. | |
 | `SwrRedisError` | Under `'protect-source'`, Redis fails before a fetch with no stale value to serve, or during `set`, `invalidate`, or `invalidateKeys`. | `key`, `keys`, `cause` |
 | `SwrTimeoutError` | The waiting limit (`'wait'`) or `fetchTimeout` (`'fetch'`) expires with no usable stale value to serve. | `key`, `elapsedMs`, `phase` |
 

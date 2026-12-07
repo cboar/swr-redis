@@ -25,7 +25,6 @@ export default defineConfig({
         { label: 'Codecs', slug: 'codecs' },
         { label: 'Configuration', slug: 'configuration' },
         { label: 'Fetch results', slug: 'fetch-results' },
-        { label: 'Pagination', slug: 'pagination' },
         { label: 'Consistency & failures', slug: 'consistency' },
         { label: 'Observability & errors', slug: 'observability' },
       ],

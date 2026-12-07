@@ -2,7 +2,6 @@ import {
   createSwrClient,
   SwrNoCache,
   SwrWriteBatch,
-  type SwrCache,
   type SwrCacheWrite,
   type SwrFetchMeta,
   type SwrGenericCodec,
@@ -16,7 +15,6 @@ import { jsonCodec } from 'swr-redis/codecs/json'
 import { msgpackrCodec } from 'swr-redis/codecs/msgpackr'
 import { v8Codec } from 'swr-redis/codecs/v8'
 import { BSON } from 'bson'
-import { createSwrPaginatedCache, type SwrPaginatedPage } from 'swr-redis/pagination'
 import { Cluster, Redis } from 'ioredis'
 
 const redis = new Redis({ lazyConnect: true })
@@ -114,18 +112,6 @@ createSwrClient({ redis, codec, ttl: () => 5 })
 // @ts-expect-error Narrow value codec cannot be used as universal client codec.
 createSwrClient({ redis, codec: strCodec })
 
-const paginated: SwrCache<
-  SwrPaginatedPage<{ id: string }>,
-  { page: number }
-> = createSwrPaginatedCache(swr, {
-  pageSize: 10,
-  prefetchPages: 1,
-  pageIndex: (ctx: { page: number }) => ctx.page,
-  key: ({ pageIndex: page, pageSize: size }) => `p:${page}:${size}`,
-  fetch: async () => ({ docs: [{ id: '1' }], totalDocs: 1 }),
-})
-const pageRes: Promise<SwrPaginatedPage<{ id: string }>> = paginated.get({ page: 0 })
-
 const builtInCodecs: SwrGenericCodec[] = [msgpackrCodec(), bsonCodec({ BSON }), jsonCodec()]
 
 void metaCheck
@@ -136,5 +122,4 @@ void plainValueRes
 void plainBatchLikeRes
 void batchRes
 void wrappedValueRes
-void pageRes
 void builtInCodecs

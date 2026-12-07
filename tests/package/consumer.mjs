@@ -6,7 +6,6 @@ import { bsonCodec } from 'swr-redis/codecs/bson'
 import { jsonCodec } from 'swr-redis/codecs/json'
 import { msgpackrCodec } from 'swr-redis/codecs/msgpackr'
 import { v8Codec } from 'swr-redis/codecs/v8'
-import * as pagination from 'swr-redis/pagination'
 const { createFakeIoredis } = await import(process.argv[2])
 
 assert.throws(() => import.meta.resolve('redis'), { code: 'ERR_MODULE_NOT_FOUND' })
@@ -23,8 +22,6 @@ assert.deepEqual(
     'createSwrClient',
   ].sort(),
 )
-
-assert.deepEqual(Object.keys(pagination).sort(), ['createSwrPaginatedCache'].sort())
 
 const realRedis = new Redis({ lazyConnect: true, retryStrategy: () => null })
 try {
@@ -120,30 +117,4 @@ assert.deepEqual(await products.get({ category: 'shoes', page: 0 }), { items: ['
 assert.deepEqual(await products.get({ category: 'shoes', page: 1 }), { items: ['shoes:1'] })
 assert.equal(batchFetches, 1)
 
-// Exercise ./pagination subpath from packed tarball
-let pageFetches = 0
-const pages = pagination.createSwrPaginatedCache(swr, {
-  name: 'pages',
-  pageSize: 2,
-  prefetchPages: 1,
-  pageIndex: (ctx) => ctx.page,
-  key: ({ pageIndex: page, pageSize: size }) => `pkg-page:${page}:${size}`,
-  fetch: async (_ctx, { skip, limit }) => {
-    pageFetches++
-    return { docs: ['a', 'b', 'c', 'd'].slice(skip, skip + limit), totalDocs: 4 }
-  },
-})
-assert.deepEqual(await pages.get({ page: 0 }), {
-  docs: ['a', 'b'],
-  pageIndex: 0,
-  pageSize: 2,
-  totalDocs: 4,
-})
-assert.deepEqual(await pages.get({ page: 1 }), {
-  docs: ['c', 'd'],
-  pageIndex: 1,
-  pageSize: 2,
-  totalDocs: 4,
-})
-assert.equal(pageFetches, 1)
 await swr.drain()
