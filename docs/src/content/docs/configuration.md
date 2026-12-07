@@ -20,12 +20,12 @@ Durations are in seconds.
 | `fetch` | Cache | required | Loader `(context, meta) => Promise<value>` ([fetch results](/swr-redis/fetch-results/)). |
 | `ttl` | Client, cache | `120` | Fresh lifetime in seconds, or a cache callback. |
 | `stale` | Client, cache | `({ ttl }) => ttl * 4` | Stale window after `ttl`, or a callback (`0` disables). |
-| `staleWait` | Client, cache, `get()` | `0` | Seconds a caller holding stale data waits for fresh data ([stale handling](/swr-redis/consistency/#stale-handling)). |
+| `staleWait` | Client, cache, `get()` | `0` | Seconds a caller holding stale data waits for fresh data ([stale handling](/swr-redis/stale-and-failures/#stale-handling)). |
 | `runtime` | Client | `'server'` | `'server'` allows background refreshes, `'serverless'` refreshes inline without `waitUntil`. |
-| `waitUntil` | Client, `get()` | | Keep-alive hook for background refreshes ([lifecycle](/swr-redis/consistency/#background-refresh-lifecycle)). |
-| `fetchTimeout` | Client, cache | `30` | Seconds each fetch or waiter may run ([timeouts](/swr-redis/consistency/#timeouts-cancellation-and-cooldowns)). |
+| `waitUntil` | Client, `get()` | | Keep-alive hook for background refreshes ([lifecycle](/swr-redis/stale-and-failures/#background-refresh-lifecycle)). |
+| `fetchTimeout` | Client, cache | `30` | Seconds each fetch or waiter may run ([timeouts](/swr-redis/stale-and-failures/#timeouts-cancellation-and-cooldowns)). |
 | `failureCooldown` | Client, cache | `1` | Seconds a key rests after a fetch fails or times out (`0` disables). |
-| `failureStrategy` | Client, cache | `'availability'` | Outage mode: `'availability'` or `'protect-source'` ([failure strategies](/swr-redis/consistency/#failure-strategies)). |
+| `failureStrategy` | Client, cache | `'availability'` | Outage mode: `'availability'` or `'protect-source'` ([failure strategies](/swr-redis/stale-and-failures/#failure-strategies)). |
 | `memory` | Client, cache, `get()` | `false` | Process-local LRU cache, enabled on the client (`true` or `{ maxEntries, maxTtl }`), `false` opts out. |
 | `valueMode` | Client | `'decoded'` | `'decoded'` matches Redis types, `'original'` returns the fetched object directly. |
 | `compression` | Client, cache | `{ level: 1, minBytes: 256 }` | zlib settings: `true`, `false`, or `{ level, minBytes }` ([compression](/swr-redis/codecs/#compression)). |
@@ -96,7 +96,7 @@ const userFromRedis = await userCache.get('u_123', { memory: false })
 
 Caller `signal` cancellation is checked between Redis commands, so set your
 client's command timeout to bound stalled calls (a timed-out command counts as a
-[Redis failure](/swr-redis/consistency/#failure-strategies)).
+[Redis failure](/swr-redis/stale-and-failures/#failure-strategies)).
 
 - **node-redis.** Set `commandOptions.timeout` with `rejectInFlight: true`
   (6.4+, experimental) to bound stalled replies, and `disableOfflineQueue: true`

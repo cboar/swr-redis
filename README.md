@@ -1,11 +1,24 @@
+[![swr-redis: stale-while-revalidate Redis cache for Node.js and TypeScript](https://raw.githubusercontent.com/cboar/swr-redis/main/docs/public/og-image.png)](https://cboar.github.io/swr-redis/)
+
 # swr-redis
 
-Stale-while-revalidate Redis cache for Node.js and TypeScript. Serve cached values instantly, refresh them in the background, and protect your database from cache stampedes with a distributed fetch lock. Works with ioredis and node-redis on Standalone, Sentinel and Cluster, with an optional in-memory LRU cache.
+[![npm version](https://img.shields.io/npm/v/swr-redis)](https://www.npmjs.com/package/swr-redis)
+[![Release](https://github.com/cboar/swr-redis/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/cboar/swr-redis/actions/workflows/release.yml)
+[![License: MIT](https://img.shields.io/npm/l/swr-redis)](https://github.com/cboar/swr-redis/blob/main/LICENSE)
+
+Stale-while-revalidate Redis cache for Node.js and TypeScript. Works with ioredis and node-redis on Standalone, Sentinel and Cluster.
 
 [Documentation](https://cboar.github.io/swr-redis/) · [npm package](https://www.npmjs.com/package/swr-redis) · [GitHub](https://github.com/cboar/swr-redis)
 
-> [!IMPORTANT]
-> This branch is **v2**, which is in development and not yet published to npm. `npm install swr-redis` installs v1, documented on the [`v1` branch](https://github.com/cboar/swr-redis/tree/v1#readme).
+## Features
+
+- **[Stampede protection](https://cboar.github.io/swr-redis/cache-stampede/):** a per-key Redis lock lets one process fetch a missing or stale key while the others wait or keep serving stale data.
+- **Stale-while-revalidate:** stale values return immediately while the refresh runs in the background (or callers wait up to `staleWait`).
+- **Optional in-memory LRU:** a per-process memory tier in front of Redis serves fresh entries without a Redis round trip, with per-cache or per-call opt-out.
+- **Redis outage handling:** if Redis is down, callers still get unexpired stale values. Without one, the cache either fetches straight from your source (the default) or throws to protect it.
+- **Failing-source protection:** `fetchTimeout` bounds every fetch, and `failureCooldown` limits a failing source to about one attempt per key per cooldown across all processes.
+- **Serverless and long-lived servers:** background refreshes run through `waitUntil` or inline with `runtime: 'serverless'`, and `drain()` finishes them before shutdown.
+- **And more:** zero runtime dependencies, built-in codecs (msgpackr, v8, bson, json) or your own, payload compression, per-value TTLs, `AbortSignal` support, inferred TypeScript key and value types, telemetry event hooks, read metadata (hit source and timing), and optionally skipping the cache or writing related keys from a fetch.
 
 ## Install
 
@@ -52,20 +65,20 @@ await userCache.set('u_123', updatedUser)
 await userCache.invalidate('u_123')
 ```
 
-## Key behaviors
+## Before you deploy
 
 - **Codec required.** Pass a `codec` to `createSwrClient` (`msgpackr`, `v8`, `bson`, `json`, or a custom codec). See [Codecs](https://cboar.github.io/swr-redis/codecs/).
-- **Stale reads and stampede protection.** Stale reads return immediately while one process refreshes in the background (or wait up to `staleWait`). On a miss, a Redis lock lets one process fetch while concurrent callers wait, so a popular key can't cause a cache stampede.
-- **Lifecycle.** In serverless runtimes, set `runtime: 'serverless'` or pass `waitUntil`. On long-lived servers, call `await swr.drain()` before closing Redis. See [Stale handling](https://cboar.github.io/swr-redis/consistency/#stale-handling).
-- **Redis outages.** Both strategies serve an unexpired stale value when one is available. Otherwise `'availability'` (default) runs one shared direct fetch per key per cache instance without caching, while `'protect-source'` rejects with `SwrRedisError`. See [Failure strategies](https://cboar.github.io/swr-redis/consistency/#failure-strategies).
+- **Lifecycle.** In serverless runtimes, set `runtime: 'serverless'` or pass `waitUntil`. On long-lived servers, call `await swr.drain()` before closing Redis. See [Background refresh lifecycle](https://cboar.github.io/swr-redis/stale-and-failures/#background-refresh-lifecycle).
+- **Version your keys** whenever the cached shape or codec changes.
 
-Version your cache keys whenever the cached shape or codec changes, and review the [before you deploy](https://cboar.github.io/swr-redis/#before-you-deploy) checklist before shipping.
+Review the full [before you deploy](https://cboar.github.io/swr-redis/#before-you-deploy) checklist before shipping.
 
 ## Documentation
 
 - [Getting started](https://cboar.github.io/swr-redis/)
+- [Cache stampedes](https://cboar.github.io/swr-redis/cache-stampede/)
 - [Codecs](https://cboar.github.io/swr-redis/codecs/)
 - [Configuration](https://cboar.github.io/swr-redis/configuration/)
 - [Fetch results](https://cboar.github.io/swr-redis/fetch-results/)
-- [Consistency & failures](https://cboar.github.io/swr-redis/consistency/)
+- [Stale data & failures](https://cboar.github.io/swr-redis/stale-and-failures/)
 - [Observability & errors](https://cboar.github.io/swr-redis/observability/)

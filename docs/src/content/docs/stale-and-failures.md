@@ -1,12 +1,11 @@
 ---
-title: Stampede protection and failure handling
-description: How Redis locks prevent cache stampedes, and how to configure stale handling, timeouts, serverless lifecycles, and Redis failure strategies.
+title: Stale data, timeouts, and failures
+description: Configure stale handling, fetch timeouts, caller cancellation, serverless background refreshes, and Redis failure strategies in swr-redis.
 ---
 
-A Redis lock coordinates fetches for each key across processes to prevent cache
-stampedes. On a miss, one caller fetches while others wait. When an entry is stale (past `ttl`, before `ttl + stale`),
-`staleWait` and `runtime` control whether callers wait for fresh data or return
-stale immediately.
+For how per-key Redis locks prevent concurrent fetches, see
+[Prevent cache stampedes](/swr-redis/cache-stampede/). This page covers stale
+reads, timeouts, background refresh lifecycles, and Redis failure strategies.
 
 ## Stale handling
 

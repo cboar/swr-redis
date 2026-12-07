@@ -120,7 +120,7 @@ remove several keys at once.
 - **Configure lifecycle hooks.** In serverless runtimes set
   `runtime: 'serverless'` or pass `waitUntil`, and on servers call
   `await swr.drain()` before closing Redis (see
-  [background refresh lifecycle](/swr-redis/consistency/#background-refresh-lifecycle)).
+  [background refresh lifecycle](/swr-redis/stale-and-failures/#background-refresh-lifecycle)).
 - **Memory caching is per process.** Invalidations in one process leave copies
   in other clients readable until they expire (see
   [cache values in memory](/swr-redis/configuration/#cache-values-in-memory)).
