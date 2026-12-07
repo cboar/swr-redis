@@ -112,11 +112,13 @@ try {
   }
   assert.equal(manifest.sideEffects, false)
   for (const entry of Object.values(manifest.exports)) {
+    assert.equal(entry.source, undefined)
     const mapPath = join(installed, `${entry.types}.map`)
     const map = JSON.parse(readFileSync(mapPath, 'utf8'))
+    const sourcePath = entry.types.replace(/^\.\/dist\//, './src/').replace(/\.d\.ts$/, '.ts')
     assert.deepEqual(
       map.sources.map((source) => join(dirname(mapPath), source)),
-      [join(installed, entry.source)],
+      [join(installed, sourcePath)],
     )
   }
   for (const file of readdirSync(join(installed, 'dist'), { recursive: true })) {
