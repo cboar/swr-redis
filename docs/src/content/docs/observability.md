@@ -98,10 +98,12 @@ try {
 }
 ```
 
-Any `SwrCacheError` other than `SwrTimeoutError` thrown inside `fetch` is always
-fatal. `isFatal` only rejects the lock winner while it is still attached; it does
-not invalidate the entry or reject other callers, so don't use it for security
-boundaries such as revoked access.
+A `SwrValidationError` thrown inside `fetch` is always fatal. Other library
+errors from a nested cache, such as `SwrTimeoutError` or `SwrRedisError`, are
+ordinary fetch failures unless `isFatal` matches them. `isFatal` only rejects
+the lock winner while it is still attached. It does not invalidate the entry or
+reject other callers, so don't use it for security boundaries such as revoked
+access.
 
 ## Events
 
