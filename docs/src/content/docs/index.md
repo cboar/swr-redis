@@ -19,9 +19,9 @@ npm install swr-redis redis msgpackr
 ```
 
 The package is ESM-only, requires Node.js 22+, and works with `redis`
-(node-redis, after `connect()`) or `ioredis` across Standalone, Sentinel, and
-Cluster (`msgpackr` is optional and only needed for `msgpackrCodec()`, see
-[codecs](/swr-redis/codecs/)).
+(node-redis, connected before the first cache call) or `ioredis` across
+Standalone, Sentinel, and Cluster (`msgpackr` is optional and only needed for
+`msgpackrCodec()`, see [codecs](/swr-redis/codecs/)).
 
 ## Create a client
 
@@ -32,9 +32,8 @@ import { createClient } from 'redis'
 import { createSwrClient } from 'swr-redis'
 import { msgpackrCodec } from 'swr-redis/codecs/msgpackr'
 
-const redis = await createClient({ url: process.env.REDIS_URL })
-  .on('error', (err) => console.error('Redis client error', err))
-  .connect()
+const redis = createClient({ url: process.env.REDIS_URL })
+redis.on('error', (err) => console.error('Redis client error', err))
 
 const swr = createSwrClient({
   redis,
@@ -43,7 +42,15 @@ const swr = createSwrClient({
   ttl: 120,
   stale: 480,
 })
+
+// Connect anywhere in your startup, before the first cache call.
+await redis.connect()
 ```
+
+`createSwrClient` doesn't need a connection, but call `redis.connect()` before
+the first cache call. A client that was never connected fails every command,
+and the default `'availability'` strategy then fetches straight from your
+source on every call.
 
 `prefix` isolates every key per app and environment, while `ttl` and `stale`
 set fresh and stale lifetimes in seconds (default `stale` is

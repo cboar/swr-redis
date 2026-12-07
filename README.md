@@ -26,7 +26,7 @@ Stale-while-revalidate Redis cache for Node.js and TypeScript. Works with ioredi
 npm install swr-redis redis msgpackr
 ```
 
-ESM-only, requires Node.js 22+, and works with `redis` (node-redis, after `connect()`) or `ioredis` across Standalone, Sentinel, and Cluster (`msgpackr` is only needed for `msgpackrCodec()`).
+ESM-only, requires Node.js 22+, and works with `redis` (node-redis, connected before the first cache call) or `ioredis` across Standalone, Sentinel, and Cluster (`msgpackr` is only needed for `msgpackrCodec()`).
 
 ## Quick start
 
@@ -40,9 +40,8 @@ interface User {
   name: string
 }
 
-const redis = await createClient({ url: process.env.REDIS_URL })
-  .on('error', (err) => console.error('Redis client error', err))
-  .connect()
+const redis = createClient({ url: process.env.REDIS_URL })
+redis.on('error', (err) => console.error('Redis client error', err))
 
 const swr = createSwrClient({
   redis,
@@ -51,6 +50,9 @@ const swr = createSwrClient({
   ttl: 120,
   stale: 480,
 })
+
+// Connect anywhere in your startup, before the first cache call.
+await redis.connect()
 
 const userCache = swr.cache({
   name: 'users',
@@ -62,7 +64,9 @@ const user = await userCache.get('u_123') // User | null
 
 const updatedUser = await db.updateUser('u_123', { name: 'Ada' })
 await userCache.set('u_123', updatedUser)
-await userCache.invalidate('u_123')
+
+await db.deleteUser('u_456')
+await userCache.invalidate('u_456')
 ```
 
 ## Before you deploy
