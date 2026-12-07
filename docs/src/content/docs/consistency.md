@@ -1,10 +1,10 @@
 ---
-title: Consistency and failure handling
-description: Configure stale handling, timeouts, serverless lifecycles, and Redis failure strategies.
+title: Stampede protection and failure handling
+description: How Redis locks prevent cache stampedes, and how to configure stale handling, timeouts, serverless lifecycles, and Redis failure strategies.
 ---
 
-A Redis lock coordinates fetches for each key. On a miss, one caller fetches
-while others wait. When an entry is stale (past `ttl`, before `ttl + stale`),
+A Redis lock coordinates fetches for each key across processes to prevent cache
+stampedes. On a miss, one caller fetches while others wait. When an entry is stale (past `ttl`, before `ttl + stale`),
 `staleWait` and `runtime` control whether callers wait for fresh data or return
 stale immediately.
 
@@ -75,8 +75,9 @@ await redis.close() // ioredis: redis.quit()
 
 ## Failure strategies
 
-Set `failureStrategy` to control behavior when Redis fails and no unexpired
-stale value can be served:
+Set `failureStrategy` to control behavior when a Redis command fails (such as a
+refused connection, command timeout, or lost reply) and no unexpired stale value
+can be served. Slow source fetches and fetch errors are not Redis failures.
 
 - **`'availability'`** (default) fetches directly from the source without
   caching, sharing one in-flight fetch per key within each cache instance
@@ -86,8 +87,15 @@ stale value can be served:
   explicit writes and invalidations (see
   [typed errors](/swr-redis/observability/#errors)).
 
-Both strategies report every Redis failure as an `error` event. Waiting timeouts
-while Redis is healthy never fall back to direct fetches under either strategy.
-If a fetched value fails to reach Redis, the caller still receives it and
-`onEvent` reports the failure, so a successful return does not mean the value
-was cached.
+Under both strategies:
+
+- **Failures are always observable.** Every Redis failure emits an `error` event
+  to `onEvent`, so you can alert on Redis issues even when calls still succeed.
+- **Slow fetches do not trigger fallback.** A caller waiting on a slow fetch in
+  another process gets its unexpired stale value if it has one, or a
+  `SwrTimeoutError` once `fetchTimeout` runs out. It never falls back to a
+  direct fetch.
+- **Fetched values are not discarded on write failure.** If writing a freshly
+  fetched value to Redis fails, the caller still receives the value (uncached)
+  and `onEvent` reports the failure. So a successful return does not mean the
+  value was cached.

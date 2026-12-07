@@ -12,7 +12,9 @@ export default defineConfig({
     starlight({
       title: 'swr-redis',
       description:
-        'Stale-while-revalidate caching in Redis for Node.js, with typed caches and distributed fetch locking.',
+        'Stale-while-revalidate Redis cache for Node.js and TypeScript, with cache stampede protection through distributed locking.',
+      // No share image yet, so don't advertise a large one.
+      head: [{ tag: 'meta', attrs: { name: 'twitter:card', content: 'summary' } }],
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/cboar/swr-redis' },
         { icon: 'npm', label: 'npm', href: 'https://www.npmjs.com/package/swr-redis' },

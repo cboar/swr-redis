@@ -1,6 +1,6 @@
 # swr-redis
 
-Stale-while-revalidate caching in Redis for Node.js, with typed caches, distributed fetch locking, and an optional in-memory LRU cache.
+Stale-while-revalidate Redis cache for Node.js and TypeScript. Serve cached values instantly, refresh them in the background, and protect your database from cache stampedes with a distributed fetch lock. Works with ioredis and node-redis on Standalone, Sentinel and Cluster, with an optional in-memory LRU cache.
 
 [Documentation](https://cboar.github.io/swr-redis/) · [npm package](https://www.npmjs.com/package/swr-redis) · [GitHub](https://github.com/cboar/swr-redis)
 
@@ -55,7 +55,7 @@ await userCache.invalidate('u_123')
 ## Key behaviors
 
 - **Codec required.** Pass a `codec` to `createSwrClient` (`msgpackr`, `v8`, `bson`, `json`, or a custom codec). See [Codecs](https://cboar.github.io/swr-redis/codecs/).
-- **Stale reads and deduplication.** Stale reads return immediately while one process refreshes in the background (or wait up to `staleWait`). On a miss, one process fetches while concurrent callers wait.
+- **Stale reads and stampede protection.** Stale reads return immediately while one process refreshes in the background (or wait up to `staleWait`). On a miss, a Redis lock lets one process fetch while concurrent callers wait, so a popular key can't cause a cache stampede.
 - **Lifecycle.** In serverless runtimes, set `runtime: 'serverless'` or pass `waitUntil`. On long-lived servers, call `await swr.drain()` before closing Redis. See [Stale handling](https://cboar.github.io/swr-redis/consistency/#stale-handling).
 - **Redis outages.** Both strategies serve an unexpired stale value when one is available. Otherwise `'availability'` (default) runs one shared direct fetch per key per cache instance without caching, while `'protect-source'` rejects with `SwrRedisError`. See [Failure strategies](https://cboar.github.io/swr-redis/consistency/#failure-strategies).
 

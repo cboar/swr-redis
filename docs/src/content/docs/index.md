@@ -1,6 +1,6 @@
 ---
-title: Stale-while-revalidate caching in Redis
-description: Get started with swr-redis to define typed Redis caches that serve stale values while one process refreshes them.
+title: Stale-while-revalidate Redis cache for Node.js
+description: Get started with swr-redis, a typed Redis cache for Node.js that serves stale values while one process refreshes them and prevents cache stampedes.
 head:
   - tag: meta
     attrs:
@@ -10,7 +10,7 @@ head:
 
 `swr-redis` caches data loader results in Redis. Stale entries are served while
 one process refreshes them, and concurrent misses wait on one fetch instead of
-querying your database in parallel.
+querying your database in parallel, which prevents cache stampedes.
 
 ## Install
 
