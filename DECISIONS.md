@@ -52,6 +52,13 @@ different slots. Batch secondaries are plain `SET`s written only after the
 primary commits, so a writer that lost the lock writes none of them. The caller
 waits for them so a follow-up `get` of a prefetched page hits.
 
+Multi-page paginated reads lock one anchor page rather than every missing or
+stale page in the window, so one read triggers at most one `fetch` call. If a
+narrower read already holds that lock, the read starts no parallel refresh. If
+the lock is released within `staleWait`, the same read serves the window and
+starts a background refresh for the next stale page. Otherwise later stale pages
+are left for a subsequent read.
+
 ## Lock winners skip a second read
 
 Waiters read the entry header and the lock together in one script to get a
@@ -104,6 +111,12 @@ returns it, the call falls back to the cold-miss or error path. Without a usable
 snapshot, decode and decompression errors for known envelope formats throw
 instead of refetching so a codec mismatch or corrupt entry cannot trigger a
 fetch storm.
+
+Multi-page paginated reads depart from this for non-anchor pages. Each page's
+expiry is checked when read, and only the anchor page is re-checked while
+waiting on its refresh. Other pages in the window can expire during that wait
+and still be served, avoiding a re-read loop for pages that were usable when the
+read started.
 
 Direct fallback fetches under `availability` skip all cache writes because they
 hold no lock. Because nothing is cached, the last attached caller to leave

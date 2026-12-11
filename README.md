@@ -85,4 +85,5 @@ Review the full [before you deploy](https://cboar.github.io/swr-redis/#before-yo
 - [Configuration](https://cboar.github.io/swr-redis/configuration/)
 - [Fetch results](https://cboar.github.io/swr-redis/fetch-results/)
 - [Stale data & failures](https://cboar.github.io/swr-redis/stale-and-failures/)
+- [Paginated lists](https://cboar.github.io/swr-redis/pagination/)
 - [Observability & errors](https://cboar.github.io/swr-redis/observability/)
