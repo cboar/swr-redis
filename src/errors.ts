@@ -44,7 +44,7 @@ export class SwrRedisError extends SwrCacheError {
   }
 }
 
-/** Thrown when an option, key, `ttl` or `stale` callback result, or `SwrWriteBatch` is invalid. */
+/** Thrown when an option, key, pagination input, `ttl` or `stale` callback result, or `SwrWriteBatch` is invalid. */
 export class SwrValidationError extends SwrCacheError {
   constructor(message: string) {
     super(message)

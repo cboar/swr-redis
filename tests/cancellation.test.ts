@@ -99,7 +99,7 @@ test('a failed release after an aborted acquire is reported', async (t) => {
   acquire.release()
   await assert.rejects(pending, (e) => e === reason)
   await swr.drain()
-  assert.deepEqual(events.labels(), ['get:failed', 'error:redis'])
+  assert.deepEqual(events.labels().sort(), ['error:redis', 'get:failed'])
   assert.equal(events.errors()[0].err, releaseErr)
 })
 

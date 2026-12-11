@@ -180,7 +180,7 @@ function validateStaleWait(staleWait: number | undefined) {
   )
 }
 
-function check<V>(value: V | undefined, valid: (value: V) => boolean, message: string) {
+export function check<V>(value: V | undefined, valid: (value: V) => boolean, message: string) {
   if (value !== undefined && !valid(value)) fail(message)
 }
 

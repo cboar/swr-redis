@@ -42,8 +42,7 @@ import type {
 } from './types.ts'
 import { SwrNoCache, SwrWriteBatch } from './wrappers.ts'
 
-interface CacheRequest<Context> {
-  readonly context: Context
+export interface ReadRequest {
   readonly key: string
   readonly dataKey: string
   readonly lockKey: string
@@ -53,6 +52,26 @@ interface CacheRequest<Context> {
   readonly staleWaitMs: number
   // True when work may outlive the call (runtime 'server' or a waitUntil hook).
   readonly canDetach: boolean
+}
+
+interface CacheRequest<Context> extends ReadRequest {
+  readonly context: Context
+  // Key used to coalesce direct fetches. Defaults to `key`.
+  readonly directKey: string
+}
+
+export type ReadResult<T> =
+  | { readonly memory: Envelope<T> }
+  | { readonly req: ReadRequest; readonly redisError: unknown }
+  | {
+      readonly req: ReadRequest
+      readonly entry: { readonly envelope: Envelope<T>; readonly fresh: boolean } | undefined
+    }
+
+export interface GetOutcome<R> {
+  readonly result: R
+  readonly source: SwrGetResult<unknown>['source']
+  readonly stale: boolean
 }
 
 type LockAttempt =
@@ -126,17 +145,17 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
 
   async getWithMeta(context: Context, options?: SwrGetOptions) {
     const key = this.options.keyOf(context)
+    return this.recordGet(key, async () => {
+      const result = await this.resolveRead(await this.readEntry(key, options), context)
+      return { result, source: result.source, stale: isStale(result) }
+    })
+  }
+
+  async recordGet<R>(key: string, run: () => Promise<GetOutcome<R>>) {
     const startedAt = Date.now()
     try {
-      const result = await this.lookup(context, key, options)
-      this.emit?.({
-        type: 'get',
-        key,
-        durationMs: Date.now() - startedAt,
-        ok: true,
-        source: result.source,
-        stale: result.source === 'redis' && Date.now() >= result.timing.freshUntilMs,
-      })
+      const { result, source, stale } = await run()
+      this.emit?.({ type: 'get', key, durationMs: Date.now() - startedAt, ok: true, source, stale })
       return result
     } catch (err) {
       this.emit?.({ type: 'get', key, durationMs: Date.now() - startedAt, ok: false, err })
@@ -144,11 +163,8 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     }
   }
 
-  private async lookup(
-    context: Context,
-    key: string,
-    options: SwrGetOptions | undefined,
-  ): Promise<SwrGetResult<T>> {
+  // Read memory, then Redis, without acting on the result.
+  async readEntry(key: string, options: SwrGetOptions | undefined): Promise<ReadResult<T>> {
     const staleWaitMs =
       options?.staleWait === undefined
         ? this.options.staleWaitMs
@@ -158,13 +174,12 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
 
     if (useMemory) {
       const hit = this.client.memory.get<T>(key, Date.now())
-      if (hit) return cached(hit, 'memory')
+      if (hit) return { memory: hit }
     }
 
     const { keys, redis } = this.client
     const waitUntil = options?.waitUntil ?? this.client.waitUntil
-    const req: CacheRequest<Context> = {
-      context,
+    const req: ReadRequest = {
       key,
       dataKey: keys.data(key),
       lockKey: keys.lock(key),
@@ -175,23 +190,30 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       canDetach: this.client.options.runtime === 'server' || waitUntil !== undefined,
     }
 
-    const read = await this.guardedRead(req, async (guard) => {
+    return this.guardedRead(req, async (guard) => {
       let buf: Buffer | null
       try {
         buf = await redis.get(req.dataKey)
       } catch (err) {
         req.signal?.throwIfAborted()
-        return { redisError: err }
+        return { req, redisError: err }
       }
       req.signal?.throwIfAborted()
-      return { entry: this.decodeAndPopulate(req, buf, 'usable', guard) }
+      return { req, entry: this.decodeAndPopulate(req, buf, 'usable', guard) }
     })
-    if ('redisError' in read) return this.onRedisError(req, read.redisError)
+  }
 
-    const { entry } = read
-    if (!entry) return this.onColdMiss(req)
-    if (!entry.fresh) return this.onStaleHit(req, entry.envelope)
-    return cached(entry.envelope, 'redis')
+  async resolveRead(
+    read: ReadResult<T>,
+    context: Context,
+    directKey?: string,
+  ): Promise<SwrGetResult<T>> {
+    if ('memory' in read) return cached(read.memory, 'memory')
+    if ('entry' in read && read.entry?.fresh) return cached(read.entry.envelope, 'redis')
+    const req = { ...read.req, context, directKey: directKey ?? read.req.key }
+    if ('redisError' in read) return this.onRedisError(req, read.redisError)
+    if (!read.entry) return this.onColdMiss(req)
+    return this.onStaleHit(req, read.entry.envelope)
   }
 
   async set(context: Context, value: T) {
@@ -225,7 +247,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
   }
 
   private async guardedRead<R>(
-    req: CacheRequest<Context>,
+    req: ReadRequest,
     read: (guard: ReadGuard | undefined) => Promise<R>,
   ) {
     const { memory } = this.client
@@ -238,7 +260,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
   }
 
   private decodeAndPopulate(
-    req: CacheRequest<Context>,
+    req: ReadRequest,
     buf: Buffer | null,
     accept: Accept,
     guard: ReadGuard | undefined,
@@ -542,7 +564,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
 
   private async fetchDirect(req: CacheRequest<Context>) {
     req.signal?.throwIfAborted()
-    const outcome = await this.directFetches.run(req.key, req.signal, () =>
+    const outcome = await this.directFetches.run(req.directKey, req.signal, () =>
       this.startFetch(req.key, 'miss', true, async (signal) => {
         const value = await this.fetchUncached(req, signal)
         // A source that ignores the signal can resolve after abort. Skip the codec for that
@@ -568,8 +590,8 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     return result instanceof SwrNoCache ? result.value : result
   }
 
-  // The value a caller receives when the write path is skipped (direct fetches, SwrNoCache).
-  private toDelivered(value: T): T {
+  // Apply `valueMode` when a returned value bypassed `prepareWrite`.
+  toDelivered(value: T): T {
     const { codec } = this.options
     return this.client.options.valueMode === 'original' ? value : codec.decode(codec.encode(value))
   }
@@ -704,6 +726,16 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     if (typeof stale === 'number') return stale
     return requireNonNegative(stale({ context, key, value, ttl }), 'stale callback result')
   }
+}
+
+function isStale(result: SwrGetResult<unknown>) {
+  return result.source === 'redis' && Date.now() >= result.timing.freshUntilMs
+}
+
+export function hitOf<T>(read: ReadResult<T>) {
+  if ('memory' in read) return { value: read.memory.value, fresh: true }
+  if ('redisError' in read || !read.entry) return undefined
+  return { value: read.entry.envelope.value, fresh: read.entry.fresh }
 }
 
 function isUsable<T>(entry: Envelope<T> | undefined): entry is Envelope<T> {

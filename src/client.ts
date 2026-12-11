@@ -1,4 +1,5 @@
 import { SwrCacheImpl } from './cache.ts'
+import { SwrValidationError } from './errors.ts'
 import { createEventEmitter, reportRedisFailure, type Emit } from './events.ts'
 import { createRedisKeys, requireNonEmpty, type RedisKeys } from './keys.ts'
 import { disabledMemory, LruMemory, type MemoryStore } from './memory.ts'
@@ -9,6 +10,14 @@ import type { SwrCache, SwrCacheOptions, SwrClient, SwrClientOptions } from './t
 export function createSwrClient(options: SwrClientOptions): SwrClient {
   const { redis, ...rest } = options
   return wireClient(toRedisAdapter(redis), rest).swr
+}
+
+const clientInternals = new WeakMap<SwrClient, ClientInternals>()
+
+export function internalsOf(swr: SwrClient) {
+  const internals = clientInternals.get(swr)
+  if (!internals) throw new SwrValidationError('Expected a client created by createSwrClient')
+  return internals
 }
 
 /** Builds a client on an adapter. Tests use it to reach the internals behind the client. */
@@ -45,6 +54,7 @@ export function wireClient(redis: RedisAdapter, options: Omit<SwrClientOptions, 
 
     drain: () => internals.drain(),
   }
+  clientInternals.set(swr, internals)
   return { swr, internals }
 }
 
