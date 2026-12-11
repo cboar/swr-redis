@@ -8,6 +8,7 @@ import {
   resolveClientOptions,
   resolveCompression,
 } from '../src/options.ts'
+import { createSwrPaginatedCache } from '../src/pagination/index.ts'
 import type { SwrSharedOptions } from '../src/types.ts'
 import { testCodec } from './helpers/envelope.ts'
 import { setup, valueAndSource } from './helpers/setup.ts'
@@ -189,6 +190,49 @@ test('invalid memory options are rejected', () => {
       `Expected failure for memory.maxTtl=${String(maxTtl)}`,
     )
   }
+})
+
+test('invalid pagination options are rejected', (t) => {
+  const { swr } = setup(t)
+  const options = { key: () => 'items', fetch: async () => [], pageSize: 2 }
+  for (const [fragment, invalid] of [
+    ['pageSize', { pageSize: 1.5 }],
+    ['prefetchPages', { prefetchPages: -1 }],
+  ] as const) {
+    assert.throws(
+      () => createSwrPaginatedCache(swr, { ...options, ...invalid }),
+      (err: unknown) => err instanceof SwrValidationError && err.message.includes(fragment),
+      `Expected failure for ${fragment}`,
+    )
+  }
+})
+
+test('invalid pagination ranges and empty keys are rejected by get', async (t) => {
+  const { swr } = setup(t)
+  const fetch = async () => []
+  const cache = createSwrPaginatedCache(swr, { key: () => 'items', fetch, pageSize: 2 })
+  const emptyKey = createSwrPaginatedCache(swr, { key: () => '', fetch, pageSize: 2 })
+  for (const [label, get] of [
+    ['negative offset', () => cache.get(undefined, { offset: -1, limit: 1 })],
+    ['zero limit', () => cache.get(undefined, { offset: 0, limit: 0 })],
+    ['unsafe end', () => cache.get(undefined, { offset: Number.MAX_SAFE_INTEGER, limit: 1 })],
+    ['empty key', () => emptyKey.get(undefined, { offset: 0, limit: 1 })],
+  ] as const) {
+    await assert.rejects(get(), SwrValidationError, `Expected failure for ${label}`)
+  }
+})
+
+test('a client not created by createSwrClient is rejected', (t) => {
+  const { swr } = setup(t)
+
+  assert.throws(
+    () =>
+      createSwrPaginatedCache(
+        { ...swr },
+        { key: () => 'items', fetch: async () => [], pageSize: 2 },
+      ),
+    SwrValidationError,
+  )
 })
 
 test('boundary values are accepted on the client and on a cache', () => {

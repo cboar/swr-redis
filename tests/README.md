@@ -20,6 +20,7 @@ Put a new test in the file that owns its mechanism, and update this table when a
 | `memory.test.ts`            | client LRU wiring, memory lifetime and opt-out, write-path decode rules, local write races                   |
 | `codecs.test.ts`            | built-in codecs, `valueMode`, encode errors, unreadable entries                                              |
 | `batch.test.ts`             | multi-key reads and writes with `SwrWriteBatch`                                                              |
+| `pagination.test.ts`        | `createSwrPaginatedCache`: page scans, anchors, fetch ranges, end of the list, prefetch, lifetime callbacks  |
 | `options.test.ts`           | option validation and inheritance                                                                            |
 | `events.test.ts`            | the event emitter: cache-name stamping, observer isolation                                                   |
 | `protocol-envelope.test.ts` | header bytes, compression, `minBytes` boundary                                                               |

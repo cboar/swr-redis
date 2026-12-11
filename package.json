@@ -33,6 +33,11 @@
       "types": "./dist/codecs/json.d.ts",
       "import": "./dist/codecs/json.js",
       "default": "./dist/codecs/json.js"
+    },
+    "./pagination": {
+      "types": "./dist/pagination/index.d.ts",
+      "import": "./dist/pagination/index.js",
+      "default": "./dist/pagination/index.js"
     }
   },
   "files": [

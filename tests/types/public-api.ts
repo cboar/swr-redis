@@ -20,6 +20,15 @@ import { bsonCodec } from '../../src/codecs/bson.ts'
 import { jsonCodec } from '../../src/codecs/json.ts'
 import { msgpackrCodec } from '../../src/codecs/msgpackr.ts'
 import { v8Codec } from '../../src/codecs/v8.ts'
+import {
+  createSwrPaginatedCache,
+  type SwrPageData,
+  type SwrPageRange,
+  type SwrPageStaleInput,
+  type SwrPageTtlInput,
+  type SwrPaginatedCache,
+  type SwrPaginatedResult,
+} from '../../src/pagination/index.ts'
 import { BSON } from 'bson'
 import type { Cluster, Redis } from 'ioredis'
 import { createClient, createCluster, createSentinel, RESP_TYPES } from 'redis'
@@ -331,3 +340,67 @@ const writes: SwrCacheWrite[] = [
   { key: 'plain', value: 1, ttl: 30 },
 ]
 void writes
+
+// Pagination infers the query from key and the item from fetch.
+const productPages = createSwrPaginatedCache(swr, {
+  key: (query: { category: string }) => `products:${query.category}`,
+  pageSize: 18,
+  fetch: async (query, range, { signal }) => {
+    expectType<SwrPageRange>(range)
+    expectType<AbortSignal>(signal)
+    return { items: [{ id: query.category }], total: 1, hasMore: false }
+  },
+  // Lifetime callbacks see the inferred query and item types.
+  ttl: ({ query, range, items, hasMore }) =>
+    hasMore && items[0]?.id === query.category ? range.limit : 60,
+  stale: ({ ttl, total }) => (total ? ttl * 2 : 0),
+})
+expectType<SwrPaginatedCache<{ id: string }, { category: string }>>(productPages)
+expectType<Promise<{ id: string }[]>>(
+  productPages.get({ category: 'shoes' }, { offset: 0, limit: 20 }, { memory: false }),
+)
+expectType<Promise<SwrPaginatedResult<{ id: string }>>>(
+  productPages.getWithMeta({ category: 'shoes' }, { offset: 0, limit: 20 }),
+)
+expectType<Promise<SwrPaginatedResult<number>>>(
+  // @ts-expect-error Item type must not widen to any or unknown.
+  productPages.getWithMeta({ category: 'shoes' }, { offset: 0, limit: 20 }),
+)
+// @ts-expect-error Query argument type must be preserved.
+productPages.get('shoes', { offset: 0, limit: 20 })
+// A fetch typed with the page types, returning items or SwrNoCache.
+async function fetchIds(_query: void, { offset }: SwrPageRange) {
+  const items: SwrPageData<number> = [offset]
+  return offset === 0 ? items : new SwrNoCache(items)
+}
+const shortEmptyTtl = ({ items }: SwrPageTtlInput<unknown, unknown>) => (items.length ? 300 : 30)
+const staleWithTotal = ({ ttl, total }: SwrPageStaleInput<unknown, unknown>) =>
+  total === undefined ? 0 : ttl
+expectType<SwrPaginatedCache<number, void>>(
+  createSwrPaginatedCache(swr, {
+    key: () => 'ids',
+    pageSize: 10,
+    fetch: fetchIds,
+    ttl: shortEmptyTtl,
+    stale: staleWithTotal,
+  }),
+)
+createSwrPaginatedCache<string>(swr, {
+  key: () => 'names',
+  pageSize: 10,
+  // @ts-expect-error fetch must return the cache's item type.
+  fetch: async () => [1],
+})
+createSwrPaginatedCache(swr, {
+  key: () => 'batch',
+  pageSize: 10,
+  // @ts-expect-error Pages are written by the cache, so fetch cannot return a SwrWriteBatch.
+  fetch: async () => new SwrWriteBatch({ primary: [1] }),
+})
+createSwrPaginatedCache(swr, {
+  key: () => 'ttl',
+  pageSize: 10,
+  fetch: async () => [1],
+  // @ts-expect-error Callback items hold the item type inferred from fetch.
+  ttl: ({ items }) => items[0]!.length,
+})
