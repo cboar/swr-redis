@@ -183,13 +183,16 @@ test('a stale anchor committed within staleWait serves later pages stale', async
   assert.deepEqual(await peer.read(pageKey(1)), { items: [2, 3] })
 })
 
-test('a fresh end page stops a read of a short list without a fetch', async (t) => {
+test('pages after a cached end page neither fetch nor fail the read', async (t) => {
   const { swr, peer } = setup(t)
-  const cache = items(swr, list(3), { prefetchPages: 1 })
+  const cache = items(swr, list(3), { prefetchPages: 1, codec: jsonCodec() })
 
   const ended = { items: [0, 1, 2], hasMore: false }
   assert.deepEqual(await cache.getWithMeta(undefined, { offset: 0, limit: 6 }), ended)
+  // The peer's V8 payload cannot be decoded as JSON.
+  await peer.fresh(pageKey(4), { items: [8, 9] })
   assert.deepEqual(await cache.getWithMeta(undefined, { offset: 0, limit: 10 }), ended)
+  await assert.rejects(cache.get(undefined, { offset: 6, limit: 4 }), SyntaxError)
   assert.deepEqual(await cache.getWithMeta(undefined, { offset: 4, limit: 2 }), {
     items: [],
     hasMore: false,

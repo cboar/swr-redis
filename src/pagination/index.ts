@@ -196,16 +196,20 @@ export function createSwrPaginatedCache<TItem, Query = void>(
   ): Promise<GetOutcome<SwrPaginatedResult<TItem>>> {
     let readOptions = options
     while (true) {
-      const slots = await Promise.all(
-        Array.from({ length: win.last - win.first + 1 }, async (_, i) => {
-          const page = win.first + i
-          const read = await inner.readEntry(pageKey(win.baseKey, page), readOptions)
-          return { page, read, hit: hitOf(read) }
-        }),
+      const reads = await Promise.allSettled(
+        Array.from({ length: win.last - win.first + 1 }, (_, i) =>
+          inner.readEntry(pageKey(win.baseKey, win.first + i), readOptions),
+        ),
       )
-      // Drop pages after the first end page so trailing misses do not trigger a fetch.
-      const endIndex = slots.findIndex((slot) => slot.hit?.value.end)
-      const kept = endIndex === -1 ? slots : slots.slice(0, endIndex + 1)
+      // Ignore pages after the first cached end page, so their misses and read errors don't
+      // affect the window.
+      const kept = []
+      for (const [i, settled] of reads.entries()) {
+        if (settled.status === 'rejected') throw settled.reason
+        const hit = hitOf(settled.value)
+        kept.push({ page: win.first + i, read: settled.value, hit })
+        if (hit?.value.end) break
+      }
       // Anchor on a Redis error first so core reports it and applies `failureStrategy`, then a
       // miss so stale hits cannot mask it.
       const anchor =
