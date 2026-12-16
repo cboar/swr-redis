@@ -14,6 +14,7 @@ import { bsonCodec } from 'swr-redis/codecs/bson'
 import { jsonCodec } from 'swr-redis/codecs/json'
 import { msgpackrCodec } from 'swr-redis/codecs/msgpackr'
 import { v8Codec } from 'swr-redis/codecs/v8'
+import { createSwrPaginatedCache, type SwrPaginatedResult } from 'swr-redis/pagination'
 import { BSON } from 'bson'
 import { Cluster, Redis } from 'ioredis'
 
@@ -96,6 +97,15 @@ const batchCache = swr.cache({
       : `p${q.page}`,
 })
 const batchRes: Promise<string> = batchCache.get({ page: 0 })
+const productPages = createSwrPaginatedCache(swr, {
+  key: (category: string) => `products:${category}`,
+  pageSize: 18,
+  fetch: async (_category, { offset, limit }) => ({ items: [offset, limit], hasMore: false }),
+})
+const productPage: Promise<SwrPaginatedResult<number>> = productPages.getWithMeta('shoes', {
+  offset: 0,
+  limit: 20,
+})
 // @ts-expect-error Published declarations keep SwrNoCache nominal against plain { value } objects.
 swr.cache<number>({ key: 'explicit-obj', fetch: async () => ({ value: 42 }) })
 swr.cache<number>({
@@ -121,5 +131,6 @@ void user
 void plainValueRes
 void plainBatchLikeRes
 void batchRes
+void productPage
 void wrappedValueRes
 void builtInCodecs

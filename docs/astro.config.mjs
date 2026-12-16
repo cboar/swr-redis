@@ -46,6 +46,7 @@ export default defineConfig({
         { label: 'Configuration', slug: 'configuration' },
         { label: 'Fetch results', slug: 'fetch-results' },
         { label: 'Stale data & failures', slug: 'stale-and-failures' },
+        { label: 'Paginated lists', slug: 'pagination' },
         { label: 'Observability & errors', slug: 'observability' },
       ],
     }),

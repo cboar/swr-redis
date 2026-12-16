@@ -6,6 +6,7 @@ import { bsonCodec } from 'swr-redis/codecs/bson'
 import { jsonCodec } from 'swr-redis/codecs/json'
 import { msgpackrCodec } from 'swr-redis/codecs/msgpackr'
 import { v8Codec } from 'swr-redis/codecs/v8'
+import { createSwrPaginatedCache } from 'swr-redis/pagination'
 const { createFakeIoredis } = await import(process.argv[2])
 
 assert.throws(() => import.meta.resolve('redis'), { code: 'ERR_MODULE_NOT_FOUND' })
@@ -116,5 +117,16 @@ const products = swr.cache({
 assert.deepEqual(await products.get({ category: 'shoes', page: 0 }), { items: ['shoes:0'] })
 assert.deepEqual(await products.get({ category: 'shoes', page: 1 }), { items: ['shoes:1'] })
 assert.equal(batchFetches, 1)
+
+// The subpath finds the client created through the main entry point.
+const letters = createSwrPaginatedCache(swr, {
+  key: () => 'pkg-letters',
+  pageSize: 2,
+  fetch: async (_query, { offset, limit }) => ['a', 'b', 'c'].slice(offset, offset + limit),
+})
+assert.deepEqual(await letters.getWithMeta(undefined, { offset: 1, limit: 3 }), {
+  items: ['b', 'c'],
+  hasMore: false,
+})
 
 await swr.drain()
