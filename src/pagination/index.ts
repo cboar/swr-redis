@@ -1,4 +1,4 @@
-import { hitOf, SwrCacheImpl, type GetOutcome } from '../cache.ts'
+import { SwrCacheImpl, type GetOutcome, type ReadResult } from '../cache.ts'
 import { internalsOf } from '../client.ts'
 import { requireNonEmpty } from '../keys.ts'
 import {
@@ -151,20 +151,18 @@ export function createSwrPaginatedCache<TItem, Query = void>(
   // With a callback, each fetch resolves one lifetime and passes it on its batch. Leaving `stale`
   // unset lets core resolve the client's `stale` with this `ttl`.
   const defaultTtl = internals.options.shared.ttl ?? DEFAULTS.ttl
-  const lifetimeOf =
-    typeof ttl === 'function' || typeof stale === 'function'
-      ? (input: SwrPageTtlInput<TItem, Query>) => {
-          const pageTtl =
-            typeof ttl === 'function'
-              ? requirePositive(ttl(input), 'ttl callback result')
-              : (ttl ?? defaultTtl)
-          const pageStale =
-            typeof stale === 'function'
-              ? requireNonNegative(stale({ ...input, ttl: pageTtl }), 'stale callback result')
-              : stale
-          return { ttl: pageTtl, stale: pageStale }
-        }
-      : undefined
+  const hasLifetimeCallback = typeof ttl === 'function' || typeof stale === 'function'
+  function lifetimeOf(input: SwrPageTtlInput<TItem, Query>) {
+    const pageTtl =
+      typeof ttl === 'function'
+        ? requirePositive(ttl(input), 'ttl callback result')
+        : (ttl ?? defaultTtl)
+    const pageStale =
+      typeof stale === 'function'
+        ? requireNonNegative(stale({ ...input, ttl: pageTtl }), 'stale callback result')
+        : stale
+    return { ttl: pageTtl, stale: pageStale }
+  }
   const pageKey = (baseKey: string, page: number) => `${baseKey}:s${pageSize}:p${page}`
 
   function windowOf(query: Query, { offset, limit }: SwrPageRange) {
@@ -190,32 +188,37 @@ export function createSwrPaginatedCache<TItem, Query = void>(
     return inner.recordGet(pageKey(win.baseKey, win.first), () => getWindow(win, options))
   }
 
+  async function readWindow(win: Window, options: SwrGetOptions | undefined) {
+    const reads = await Promise.allSettled(
+      Array.from({ length: win.last - win.first + 1 }, (_, i) =>
+        inner.readEntry(pageKey(win.baseKey, win.first + i), options),
+      ),
+    )
+    // Ignore pages after the first cached end page, so their misses and read errors don't
+    // affect the window.
+    const kept = []
+    for (const [i, settled] of reads.entries()) {
+      if (settled.status === 'rejected') throw settled.reason
+      const hit = hitOf(settled.value)
+      kept.push({ page: win.first + i, read: settled.value, hit })
+      if (hit?.value.end) break
+    }
+    // Anchor on a Redis error first so core reports it and applies `failureStrategy`, then a
+    // miss so stale hits cannot mask it.
+    const anchor =
+      kept.find((slot) => 'redisError' in slot.read) ??
+      kept.find((slot) => !slot.hit) ??
+      kept.find((slot) => !slot.hit?.fresh)
+    return { kept, anchor }
+  }
+
   async function getWindow(
     win: Window,
     options: SwrGetOptions | undefined,
   ): Promise<GetOutcome<SwrPaginatedResult<TItem>>> {
     let readOptions = options
     while (true) {
-      const reads = await Promise.allSettled(
-        Array.from({ length: win.last - win.first + 1 }, (_, i) =>
-          inner.readEntry(pageKey(win.baseKey, win.first + i), readOptions),
-        ),
-      )
-      // Ignore pages after the first cached end page, so their misses and read errors don't
-      // affect the window.
-      const kept = []
-      for (const [i, settled] of reads.entries()) {
-        if (settled.status === 'rejected') throw settled.reason
-        const hit = hitOf(settled.value)
-        kept.push({ page: win.first + i, read: settled.value, hit })
-        if (hit?.value.end) break
-      }
-      // Anchor on a Redis error first so core reports it and applies `failureStrategy`, then a
-      // miss so stale hits cannot mask it.
-      const anchor =
-        kept.find((slot) => 'redisError' in slot.read) ??
-        kept.find((slot) => !slot.hit) ??
-        kept.find((slot) => !slot.hit?.fresh)
+      const { kept, anchor } = await readWindow(win, readOptions)
       if (!anchor) {
         const source = kept.every((slot) => 'memory' in slot.read) ? 'memory' : 'redis'
         return { result: toResult(cut(win, join(kept))), source, stale: false }
@@ -228,8 +231,9 @@ export function createSwrPaginatedCache<TItem, Query = void>(
           const { fetched, write } = await fetchWindow(win, anchor.page, meta)
           // Core delivers only the anchor page. Deliver the window inside the fetch so a codec
           // error fails it. Direct fetches deliver the whole window in core.
-          if (meta.cacheWrite === 'attempt')
+          if (meta.cacheWrite === 'attempt') {
             delivered = toResult(inner.toDelivered(cut(win, fetched)))
+          }
           return write
         },
       }
@@ -243,10 +247,9 @@ export function createSwrPaginatedCache<TItem, Query = void>(
       if (result.source === 'direct') {
         return { result: toResult(cut(win, result.value)), source: 'direct', stale: false }
       }
-      // Core's stale fallbacks return the anchor's own envelope timing. Serve the stale pages
-      // already read, since a stale anchor means every slot in `kept` is a hit.
-      const anchorTiming = 'entry' in anchor.read ? anchor.read.entry?.envelope.timing : undefined
-      if (anchorTiming && result.timing === anchorTiming) {
+      // Core's stale fallbacks hand back the anchor snapshot itself. Serve the stale pages already
+      // read, since a stale anchor means every slot in `kept` is a hit.
+      if (anchor.hit && result.value === anchor.hit.value) {
         return { result: toResult(cut(win, join(kept))), source: 'redis', stale: true }
       }
       // Re-read after another request filled the anchor, without waiting on stale pages again.
@@ -291,13 +294,9 @@ export function createSwrPaginatedCache<TItem, Query = void>(
       if (page === anchorPage) continue
       secondary.push({ key: pageKey(win.baseKey, page), value: pageAt(page) })
     }
-    const lifetime = lifetimeOf?.({
-      query: win.query,
-      range,
-      items: fetched.items,
-      total,
-      hasMore: !ended,
-    })
+    const lifetime = hasLifetimeCallback
+      ? lifetimeOf({ query: win.query, range, items: fetched.items, total, hasMore: !ended })
+      : undefined
     const write =
       secondary.length || lifetime
         ? new SwrWriteBatch({ primary, secondary, ...lifetime })
@@ -309,6 +308,12 @@ export function createSwrPaginatedCache<TItem, Query = void>(
     getWithMeta,
     get: async (query, range, options) => (await getWithMeta(query, range, options)).items,
   }
+}
+
+function hitOf<T>(read: ReadResult<T>) {
+  if ('memory' in read) return { value: read.memory.value, fresh: true }
+  if ('redisError' in read || !read.entry) return undefined
+  return { value: read.entry.envelope.value, fresh: read.entry.fresh }
 }
 
 // Merge hit slots into one window page. Callers guarantee `slots` is non-empty and every slot is

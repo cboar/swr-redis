@@ -42,7 +42,7 @@ import type {
 } from './types.ts'
 import { SwrNoCache, SwrWriteBatch } from './wrappers.ts'
 
-export interface ReadRequest {
+interface ReadRequest {
   readonly key: string
   readonly dataKey: string
   readonly lockKey: string
@@ -730,12 +730,6 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
 
 function isStale(result: SwrGetResult<unknown>) {
   return result.source === 'redis' && Date.now() >= result.timing.freshUntilMs
-}
-
-export function hitOf<T>(read: ReadResult<T>) {
-  if ('memory' in read) return { value: read.memory.value, fresh: true }
-  if ('redisError' in read || !read.entry) return undefined
-  return { value: read.entry.envelope.value, fresh: read.entry.fresh }
 }
 
 function isUsable<T>(entry: Envelope<T> | undefined): entry is Envelope<T> {
