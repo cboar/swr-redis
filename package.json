@@ -1,7 +1,7 @@
 {
   "name": "swr-redis",
-  "version": "2.1.0",
-  "description": "Stale-while-revalidate Redis cache for Node.js and TypeScript, with cache stampede protection through distributed locking and an optional in-memory LRU cache.",
+  "version": "2.2.0",
+  "description": "Stale-while-revalidate Redis cache for Node.js and TypeScript, with cache stampede protection through per-key Redis locks and an optional in-memory LRU cache.",
   "author": "cboar",
   "license": "MIT",
   "type": "module",
@@ -67,7 +67,6 @@
     "stale-while-revalidate",
     "swr",
     "lru-cache",
-    "distributed-lock",
     "cache-stampede",
     "dogpile",
     "request-coalescing",

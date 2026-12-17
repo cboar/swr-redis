@@ -26,7 +26,7 @@ Durations are in seconds.
 | `fetchTimeout` | Client, cache | `30` | Seconds each fetch or waiter may run ([timeouts](/swr-redis/stale-and-failures/#timeouts-cancellation-and-cooldowns)). |
 | `failureCooldown` | Client, cache | `1` | Seconds a key rests after a fetch fails or times out (`0` disables). |
 | `failureStrategy` | Client, cache | `'availability'` | Outage mode: `'availability'` or `'protect-source'` ([failure strategies](/swr-redis/stale-and-failures/#failure-strategies)). |
-| `memory` | Client, cache, `get()` | `false` | Process-local LRU cache, enabled on the client (`true` or `{ maxEntries, maxTtl }`), `false` opts out. |
+| `memory` | Client, cache, `get()` | `false` | Enables a process-local LRU cache on the client (`true` or `{ maxEntries, maxTtl }`), overrides `maxTtl` per cache, or opts out with `false` ([memory](#cache-values-in-memory)). |
 | `valueMode` | Client | `'decoded'` | `'decoded'` matches Redis types, `'original'` returns the fetched object directly. |
 | `compression` | Client, cache | `{ level: 1, minBytes: 256 }` | zlib settings: `true`, `false`, or `{ level, minBytes }` ([compression](/swr-redis/codecs/#compression)). |
 | `lockTtl` | Client, cache | `3` | How fast a crashed fetcher's lock expires (renewed while `fetch` runs). |
@@ -58,7 +58,8 @@ Place `fetch` before `ttl` and `stale` so TypeScript infers `value` (or annotate
 ## Cache values in memory
 
 Enable `memory` on `createSwrClient` to keep fresh entries in a process-local
-LRU cache shared by every cache on that client, and pass `memory: false` on a
+LRU cache shared by every cache on that client. On a cache, pass
+`memory: { maxTtl }` to override the client's `maxTtl`, or `memory: false` on a
 cache or `get()` call to opt out.
 
 ```ts
@@ -66,10 +67,13 @@ const swrWithMemory = createSwrClient({
   redis,
   codec,
   prefix: 'my-app:prod',
-  memory: {
-    maxEntries: 2_000,
-    maxTtl: 30,
-  },
+  memory: { maxEntries: 2_000 },
+})
+
+const priceCache = swrWithMemory.cache({
+  key: (sku: string) => `price:${sku}`,
+  memory: { maxTtl: 5 },
+  fetch: (sku) => db.getPrice(sku),
 })
 
 const auditCache = swrWithMemory.cache({
@@ -81,9 +85,14 @@ const auditCache = swrWithMemory.cache({
 const userFromRedis = await userCache.get('u_123', { memory: false })
 ```
 
-- **Per-process copies.** Each client has its own memory cache (`maxEntries`
-  defaults to 1,000, fresh entries only, capped by `maxTtl`), so invalidations
-  in another process leave local copies readable until they expire.
+- **Per-client copies.** Each client has its own memory cache (`maxEntries`
+  defaults to 1,000) and serves entries only while they are fresh. `maxTtl`
+  (default `Infinity`) is the most a memory hit can lag Redis, except during a
+  Redis outage. It counts from when this client last read or wrote the entry in
+  Redis and is capped by the entry's `ttl`.
+- **Changes from other processes.** Set a `maxTtl` of a few seconds on caches
+  whose data other processes change through `set` or `invalidate`, so those
+  changes show up within about `maxTtl`. Leave it unset otherwise.
 - **Shared objects and `valueMode`.** Memory hits return one shared object, so
   treat cached values as immutable. Default `valueMode: 'decoded'` runs values
   through the codec so fetches and memory hits match Redis hits, while
@@ -94,15 +103,17 @@ const userFromRedis = await userCache.get('u_123', { memory: false })
 
 ### Set Redis command timeouts
 
-Caller `signal` cancellation is checked between Redis commands, so set your
-client's command timeout to bound stalled calls (a timed-out command counts as a
-[Redis failure](/swr-redis/stale-and-failures/#failure-strategies)).
+Caller `signal` cancellation is checked between Redis commands, so set a
+command or socket timeout on your Redis client to bound stalled calls and fail
+fast on a dead connection, such as after a serverless freeze. A timed-out
+command counts as a
+[Redis failure](/swr-redis/stale-and-failures/#failure-strategies).
 
 - **node-redis.** Set `commandOptions.timeout` with `rejectInFlight: true`
-  (6.4+, experimental) to bound stalled replies, and `disableOfflineQueue: true`
-  to fail fast while disconnected. Avoid `socket.socketTimeout` without a
-  shorter `pingInterval` or a custom `reconnectStrategy`, because the default
-  strategy does not reconnect after it fires and causes a silent outage.
+  (experimental) to bound stalled replies, and `disableOfflineQueue: true` to
+  fail fast while disconnected. Set `socket.socketTimeout` only with a custom
+  `reconnectStrategy`, because the default strategy does not reconnect after a
+  socket timeout and causes a silent outage.
 - **ioredis.** Set `commandTimeout` (in milliseconds) and
   `maxRetriesPerRequest`.
 

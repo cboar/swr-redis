@@ -11,7 +11,7 @@ function hashTag(name: string) {
   return open !== -1 && close > open + 1 ? name.slice(open + 1, close) : name
 }
 
-test('the hash tag holds the escaped prefix and the key, then the type letter', () => {
+test('the hash tag holds the escaped prefix and key, then the type letter', () => {
   for (const [prefix, key, data] of [
     ['default', 'user:42', 'SWR2:{default|user:42}:D'],
     ['my-app:prod', 'user:42', 'SWR2:{my-app:prod|user:42}:D'],
@@ -19,9 +19,10 @@ test('the hash tag holds the escaped prefix and the key, then the type letter', 
     ['a%7C', 'k', 'SWR2:{a%257C|k}:D'],
     ['{x}', 'k', 'SWR2:{{x%7D|k}:D'],
     ['p', 'a|b', 'SWR2:{p|a|b}:D'],
-    ['p', '{}', 'SWR2:{p|{}}:D'],
+    ['p', '{}', 'SWR2:{p|{%7D}:D'],
     ['p', 'a{b', 'SWR2:{p|a{b}:D'],
-    ['p', '}x', 'SWR2:{p|}x}:D'],
+    ['p', '}x', 'SWR2:{p|%7Dx}:D'],
+    ['p', 'a%7D', 'SWR2:{p|a%257D}:D'],
   ]) {
     const keys = createRedisKeys(prefix)
     assert.equal(keys.data(key), data)
@@ -29,7 +30,7 @@ test('the hash tag holds the escaped prefix and the key, then the type letter', 
   }
 })
 
-test('prefixes that differ only by delimiters or escapes get different keys', () => {
+test('prefixes and keys that differ only by delimiters or escapes stay distinct', () => {
   const names = [
     createRedisKeys('a').data('b:c'),
     createRedisKeys('a:b').data('c'),
@@ -37,6 +38,8 @@ test('prefixes that differ only by delimiters or escapes get different keys', ()
     createRedisKeys('a|b').data('c'),
     createRedisKeys('a|').data('k'),
     createRedisKeys('a%7C').data('k'),
+    createRedisKeys('a').data('b}'),
+    createRedisKeys('a').data('b%7D'),
   ]
   assert.equal(new Set(names).size, names.length)
 })
@@ -52,6 +55,12 @@ test('data and lock share a Cluster slot for any key and most keyPrefixes', () =
       }
     }
   }
+})
+
+test('keys that differ only after a nested closing brace hash differently', () => {
+  const keys = createRedisKeys('default')
+  const key = (id: number) => keys.data(JSON.stringify({ filter: { status: 'open' }, id }))
+  assert.notEqual(hashTag(key(1)), hashTag(key(2)))
 })
 
 test('an empty first tag in the keyPrefix splits data and lock', () => {

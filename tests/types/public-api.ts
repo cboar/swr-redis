@@ -166,7 +166,8 @@ swr.cache({ key: 'k', valueMode, fetch: async () => 'ok' })
 // @ts-expect-error valueMode is not a per-call option.
 settingsCache.get(undefined, { valueMode })
 
-// Client-only options: onEvent and memory config; caches and requests may only opt out.
+// Client-only options: onEvent and memory config. Caches may opt out or set their own maxTtl, and
+// requests may only opt out.
 createSwrClient({
   redis,
   codec,
@@ -179,6 +180,11 @@ swr.cache({ key: 'k', onEvent: () => {}, fetch: async () => 'ok' })
 swr.cache({ key: 'k', memory: true, fetch: async () => 'ok' })
 // @ts-expect-error Request-level memory: true is not allowed.
 userCache.get('u_1', { memory: true })
+swr.cache({ key: 'k', memory: { maxTtl: 5 }, fetch: async () => 'ok' })
+// @ts-expect-error maxEntries is client-wide because caches share the LRU.
+swr.cache({ key: 'k', memory: { maxEntries: 10 }, fetch: async () => 'ok' })
+// @ts-expect-error Request-level maxTtl is not allowed.
+userCache.get('u_1', { memory: { maxTtl: 5 } })
 // waitUntil is a client or per-request hook, not a cache option.
 createSwrClient({ redis, codec, waitUntil: () => {} })
 userCache.get('u_1', { waitUntil: () => {} })

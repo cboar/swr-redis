@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { SwrWriteBatch } from '../src/index.ts'
 import { setup, valueAndSource } from './helpers/setup.ts'
 
+const longFresh = () => ({ freshUntilMs: Date.now() + 10_000, expiresAtMs: Date.now() + 20_000 })
+
 test('caches with the same key share one memory entry', async (t) => {
   const { swr, source } = setup(t, { memory: true })
   const a = swr.cache({ key: 'k', fetch: source('v') })
@@ -39,21 +41,115 @@ test('caches on one client share one LRU budget', async (t) => {
   assert.equal((await b.getWithMeta('1')).source, 'redis')
 })
 
-test('memory keeps a Redis read only until maxTtl after the entry was cached', async (t) => {
-  const { swr, peer, source, tick } = setup(t, { memory: { maxEntries: 10, maxTtl: 2 } })
-  const now = Date.now()
-  await peer.fresh('k', 'v', { freshUntilMs: now + 10_000, expiresAtMs: now + 20_000 })
-  await tick(1500)
-  const cache = swr.cache({
-    key: 'k',
-    ttl: () => assert.fail('a reader does not resolve its own ttl'),
-    fetch: source(),
-  })
+test('a remote write reaches a memory hit once maxTtl passes', async (t) => {
+  const { swr, peer, source, tick } = setup(t, { memory: { maxTtl: 2 } })
+  await peer.fresh('k', 'v1', longFresh())
+  const cache = swr.cache({ key: 'k', fetch: source() })
+  // Read well after the write, so the bound can only count from the read.
+  await tick(3000)
+  await cache.get()
 
-  assert.equal((await cache.getWithMeta()).source, 'redis')
-  await tick(400)
+  await peer.fresh('k', 'v2', longFresh())
+  await tick(1999)
+  assert.deepEqual(await valueAndSource(cache.getWithMeta()), { value: 'v1', source: 'memory' })
+  await tick(1)
+  assert.deepEqual(await valueAndSource(cache.getWithMeta()), { value: 'v2', source: 'redis' })
+})
+
+test("a cache's maxTtl bounds its own reads while other caches keep the client's", async (t) => {
+  const { swr, peer, source, tick } = setup(t, { memory: { maxTtl: 5 } })
+  await peer.fresh('k', 'v1', longFresh())
+  const strict = swr.cache({ key: 'k', memory: { maxTtl: 2 }, fetch: source() })
+  const inherited = swr.cache({ key: 'k', fetch: source() })
+  await strict.get()
+
+  await peer.fresh('k', 'v2', longFresh())
+  await tick(2000)
+  assert.deepEqual(await valueAndSource(inherited.getWithMeta()), { value: 'v1', source: 'memory' })
+  assert.deepEqual(await valueAndSource(strict.getWithMeta()), { value: 'v2', source: 'redis' })
+})
+
+test('the maxTtl bound counts from when a slow Redis read was sent', async (t) => {
+  const { swr, redis, peer, source, tick } = setup(t, { memory: { maxTtl: 2 } })
+  await peer.fresh('k', 'v', longFresh())
+  const cache = swr.cache({ key: 'k', fetch: source() })
+  const gate = redis.pause('get', 'after')
+  const read = cache.get()
+  await gate.entered
+  await tick(1500)
+  gate.release()
+  await read
+
+  await tick(499)
   assert.equal((await cache.getWithMeta()).source, 'memory')
-  await tick(200)
+  await tick(1)
+  assert.equal((await cache.getWithMeta()).source, 'redis')
+})
+
+test('the maxTtl bound counts from when a slow set was sent', async (t) => {
+  const { swr, redis, source, tick } = setup(t, { memory: { maxTtl: 2 } })
+  const cache = swr.cache({ key: 'k', fetch: source() })
+  const gate = redis.pause('setAndClearLock', 'after')
+  const write = cache.set(undefined, 'v')
+  await gate.entered
+  await tick(1500)
+  gate.release()
+  await write
+
+  await tick(499)
+  assert.equal((await cache.getWithMeta()).source, 'memory')
+  await tick(1)
+  assert.equal((await cache.getWithMeta()).source, 'redis')
+})
+
+test('a fresh Redis read of an unchanged entry renews the maxTtl bound', async (t) => {
+  const { swr, peer, source, tick } = setup(t, { memory: { maxTtl: 2 } })
+  await peer.fresh('k', 'v', longFresh())
+  const cache = swr.cache({ key: 'k', fetch: source() })
+  await cache.get()
+  await tick(2000)
+  assert.equal((await cache.getWithMeta()).source, 'redis')
+
+  await tick(1999)
+  assert.equal((await cache.getWithMeta()).source, 'memory')
+})
+
+test('a failed re-read past maxTtl serves the fresh memory entry and emits error', async (t) => {
+  const { swr, redis, peer, source, events, tick } = setup(t, { memory: { maxTtl: 2 } })
+  await peer.fresh('k', 'v', longFresh())
+  const cache = swr.cache({ key: 'k', fetch: source() })
+  await cache.get()
+  await tick(2000)
+  redis.fail('get')
+  events.clear()
+
+  assert.deepEqual(await valueAndSource(cache.getWithMeta()), { value: 'v', source: 'memory' })
+  assert.deepEqual(events.labels(), ['error:redis', 'get:memory'])
+})
+
+test('a re-read that finds the entry gone stops a later outage from serving it', async (t) => {
+  const { swr, redis, peer, source, tick } = setup(t, { memory: { maxTtl: 2 } })
+  await peer.fresh('k', 'v', longFresh())
+  const cache = swr.cache({ key: 'k', fetch: source(new Error('source down'), 'direct') })
+  await cache.get()
+  await peer.invalidate('k')
+  await tick(2000)
+  await assert.rejects(cache.get(), /source down/)
+  redis.fail('get')
+
+  assert.deepEqual(await valueAndSource(cache.getWithMeta()), {
+    value: 'direct',
+    source: 'direct',
+  })
+})
+
+test('a clock that stepped back behind the last Redis read misses memory', async (t) => {
+  const { swr, peer, source, tick } = setup(t, { memory: true })
+  await peer.fresh('k', 'v', longFresh())
+  const cache = swr.cache({ key: 'k', fetch: source() })
+  await cache.get()
+
+  await tick(-1)
   assert.equal((await cache.getWithMeta()).source, 'redis')
 })
 

@@ -12,7 +12,7 @@ export default defineConfig({
     starlight({
       title: 'swr-redis',
       description:
-        'Stale-while-revalidate Redis cache for Node.js and TypeScript, with cache stampede protection through distributed locking.',
+        'Stale-while-revalidate Redis cache for Node.js and TypeScript, with cache stampede protection through per-key Redis locks.',
       head: [
         {
           tag: 'meta',

@@ -259,6 +259,28 @@ test('a corrupt payload seen by a stale waiter serves stale', async (t) => {
   assert.deepEqual(events.labels(), ['error:unreadable', 'get:redis:stale'])
 })
 
+test('a corrupt payload on a re-read stops a later outage from serving memory', async (t) => {
+  const { swr, redis, peer, source, tick } = setup(t, { memory: { maxTtl: 2 } })
+  await peer.fresh('k', 'v', {
+    freshUntilMs: Date.now() + 10_000,
+    expiresAtMs: Date.now() + 20_000,
+  })
+  const cache = swr.cache({ key: 'k', codec: failing, fetch: source('direct') })
+  await cache.get()
+  await peer.fresh('k', 'corrupt', {
+    freshUntilMs: Date.now() + 10_000,
+    expiresAtMs: Date.now() + 20_000,
+  })
+  await tick(2000)
+  await assert.rejects(cache.get(), (e) => e === unreadable)
+  redis.fail('get')
+
+  assert.deepEqual(await valueAndSource(cache.getWithMeta()), {
+    value: 'direct',
+    source: 'direct',
+  })
+})
+
 test('a payload that does not inflate is unreadable and not refetched', async (t) => {
   const { swr, peer, source, events } = setup(t)
   const now = Date.now()

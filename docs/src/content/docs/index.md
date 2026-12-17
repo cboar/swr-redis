@@ -99,8 +99,10 @@ const user = await userCache.get('u_123', {
 ```
 
 Call `getWithMeta()` when you need `{ value, source, timing }` alongside the
-result (`source` is `'memory'`, `'redis'`, `'fetch'`, or `'direct'`, and
-`timing` is absent when nothing was cached).
+result (`source` is `'memory'`, `'redis'`, `'fetch'`, or `'direct'`). `timing`
+holds the value's write time and deadlines (`cachedAtMs`, `freshUntilMs`,
+`expiresAtMs`), which you can use to report its age, and is absent when nothing
+was cached.
 
 ## Update cached values
 
@@ -129,5 +131,6 @@ remove several keys at once.
   `await swr.drain()` before closing Redis (see
   [background refresh lifecycle](/swr-redis/stale-and-failures/#background-refresh-lifecycle)).
 - **Memory caching is per process.** Invalidations in one process leave copies
-  in other clients readable until they expire (see
+  in other clients readable until their `ttl` ends, or for up to
+  `memory.maxTtl` if you set one (see
   [cache values in memory](/swr-redis/configuration/#cache-values-in-memory)).

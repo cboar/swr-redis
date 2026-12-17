@@ -1,9 +1,10 @@
 import type { Envelope } from './envelope.ts'
-import type { ResolvedMemory } from './options.ts'
 
+// `confirmedAtMs` is when the Redis command was sent, so a slow reply can't stretch `maxTtl`.
 export interface ReadGuard {
   key: string
   version: number
+  confirmedAtMs: number
 }
 
 // Without envelope, settling only evicts the key.
@@ -12,37 +13,43 @@ export interface MemoryWrite {
   envelope?: Envelope<unknown>
 }
 
-export type PendingWrite = MemoryWrite & { readonly version: number }
+export type PendingWrite = MemoryWrite & {
+  readonly version: number
+  readonly confirmedAtMs: number
+}
 
 type SettleOutcome = 'populate' | 'evict'
 
 export interface MemoryStore {
-  get<T>(key: string, now: number): Envelope<T> | undefined
+  get<T>(key: string, maxTtlMs: number): Envelope<T> | undefined
+  getUnconfirmed<T>(key: string): Envelope<T> | undefined
   beginRead(key: string): ReadGuard
   endRead(guard: ReadGuard | undefined): void
-  populate(guard: ReadGuard, envelope: Envelope<unknown>, now: number): void
+  confirm(guard: ReadGuard, envelope: Envelope<unknown> | undefined): void
   beginWrite(write: MemoryWrite): PendingWrite
   settle(pending: PendingWrite, outcome: SettleOutcome): void
 }
 
 export const disabledMemory: MemoryStore = {
   get: () => undefined,
-  beginRead: (key) => ({ key, version: 0 }),
+  getUnconfirmed: () => undefined,
+  beginRead: (key) => ({ key, version: 0, confirmedAtMs: 0 }),
   endRead: () => {},
-  populate: () => {},
-  beginWrite: ({ key }) => ({ key, version: 0 }),
+  confirm: () => {},
+  beginWrite: ({ key }) => ({ key, version: 0, confirmedAtMs: 0 }),
   settle: () => {},
 }
 
 export class LruMemory implements MemoryStore {
   private readonly maxEntries: number
-  private readonly maxTtlMs: number
-  private readonly entries = new Map<string, Envelope<unknown>>()
+  private readonly entries = new Map<
+    string,
+    { envelope: Envelope<unknown>; confirmedAtMs: number }
+  >()
   private readonly versions = new KeyVersions()
 
-  constructor(options: ResolvedMemory) {
-    this.maxEntries = options.maxEntries
-    this.maxTtlMs = options.maxTtlMs
+  constructor(maxEntries: number) {
+    this.maxEntries = maxEntries
   }
 
   get entryCount() {
@@ -53,52 +60,66 @@ export class LruMemory implements MemoryStore {
     return this.versions.size
   }
 
-  get<T>(key: string, now: number) {
+  get<T>(key: string, maxTtlMs: number) {
     const entry = this.entries.get(key)
     if (!entry) return undefined
+    const now = Date.now()
+    if (now >= entry.envelope.timing.freshUntilMs) {
+      this.entries.delete(key)
+      return undefined
+    }
+    // Past the bound, the entry stays for getUnconfirmed until a Redis read replaces it. A clock
+    // that stepped back can't prove the bound, so it misses too.
+    const age = now - entry.confirmedAtMs
+    if (age < 0 || age >= maxTtlMs) return undefined
 
     this.entries.delete(key)
-    const { freshUntilMs, cachedAtMs } = entry.timing
-    if (now >= freshUntilMs || now - cachedAtMs >= this.maxTtlMs) return undefined
-
     this.entries.set(key, entry)
-    return entry as Envelope<T>
+    return entry.envelope as Envelope<T>
+  }
+
+  // For when the Redis read that would confirm an entry fails.
+  getUnconfirmed<T>(key: string) {
+    const entry = this.entries.get(key)
+    if (entry && Date.now() < entry.envelope.timing.freshUntilMs)
+      return entry.envelope as Envelope<T>
+    return undefined
   }
 
   beginRead(key: string) {
-    return { key, version: this.versions.acquire(key) }
+    return { key, version: this.versions.acquire(key), confirmedAtMs: Date.now() }
   }
 
   endRead(guard: ReadGuard | undefined) {
     if (guard) this.versions.release(guard.key)
   }
 
-  populate(guard: ReadGuard, envelope: Envelope<unknown>, now: number) {
-    if (now - envelope.timing.cachedAtMs >= this.maxTtlMs) return
-    // Skip caching if a write or invalidation finished during this read (even one triggered from
-    // decode).
-    if (this.versions.current(guard.key) !== guard.version) return
-    this.store(guard.key, envelope)
-  }
-
-  beginWrite({ key, envelope }: MemoryWrite): PendingWrite {
-    return { key, envelope, version: this.versions.acquire(key) }
-  }
-
-  settle({ key, envelope, version }: PendingWrite, outcome: SettleOutcome) {
-    const uncontested = this.versions.endWrite(key, version)
-    // If another write to the key finished meanwhile, which one Redis applied last is unknown.
-    if (outcome === 'populate' && envelope && uncontested) this.store(key, envelope)
+  // Stores the fresh entry Redis returned, or evicts without one. Skipped if a write or
+  // invalidation finished during the read, even one triggered from decode.
+  confirm({ key, version, confirmedAtMs }: ReadGuard, envelope: Envelope<unknown> | undefined) {
+    if (this.versions.current(key) !== version) return
+    if (envelope) this.store(key, envelope, confirmedAtMs)
     else this.entries.delete(key)
   }
 
-  private store(key: string, envelope: Envelope<unknown>) {
+  beginWrite({ key, envelope }: MemoryWrite): PendingWrite {
+    return { key, envelope, version: this.versions.acquire(key), confirmedAtMs: Date.now() }
+  }
+
+  settle({ key, envelope, version, confirmedAtMs }: PendingWrite, outcome: SettleOutcome) {
+    const uncontested = this.versions.endWrite(key, version)
+    // If another write to the key finished meanwhile, which one Redis applied last is unknown.
+    if (outcome === 'populate' && envelope && uncontested) this.store(key, envelope, confirmedAtMs)
+    else this.entries.delete(key)
+  }
+
+  private store(key: string, envelope: Envelope<unknown>, confirmedAtMs: number) {
     if (this.entries.has(key)) {
       this.entries.delete(key)
     } else if (this.entries.size >= this.maxEntries) {
       this.entries.delete(this.entries.keys().next().value!)
     }
-    this.entries.set(key, envelope)
+    this.entries.set(key, { envelope, confirmedAtMs })
   }
 }
 
