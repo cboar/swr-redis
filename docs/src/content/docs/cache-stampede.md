@@ -70,12 +70,9 @@ getting it while the source recovers.
 **Crashed fetcher.** The lock renews while `fetch` runs. If the process dies,
 the lock expires after `lockTtl` (default 3s), and another caller takes over.
 
-**Limits.** The lock prevents stampedes but doesn't guarantee that `fetch` runs
-exactly once. A pause longer than `lockTtl` or a Redis failover can let a
-second process fetch the same key, and during a Redis outage the
-`'availability'` strategy fetches independently in each cache instance. A fetch
-that lost its lock never overwrites a newer value, but the fetch itself still
-runs, so make sure `fetch` is safe to call more than once for the same key.
+**Limits.** A fetch that lost its lock never overwrites a newer value, but
+`fetch` can still run more than once for the same key. Make sure `fetch` is safe
+to repeat.
 
 To trade freshness for latency, bound how long callers wait, or run on
 serverless platforms, see

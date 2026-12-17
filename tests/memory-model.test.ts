@@ -11,13 +11,12 @@ import type { Envelope } from '../src/envelope.ts'
 import { createEventEmitter } from '../src/events.ts'
 import { createRedisKeys } from '../src/keys.ts'
 import type { RedisAdapter } from '../src/redis.ts'
-import type { LruMemory, PendingWrite, ReadGuard } from '../src/memory.ts'
+import { LruMemory, type PendingWrite, type ReadGuard } from '../src/memory.ts'
 import { DEFAULTS, resolveClientOptions } from '../src/options.ts'
 import { SwrWriteBatch } from '../src/wrappers.ts'
 import { createFakeRedis } from './fake-redis.ts'
 import { decodeEnvelope, encodeEnvelope, testCodec } from './helpers/envelope.ts'
 import { eventLabel } from './helpers/events.ts'
-import { createLruMemory } from './helpers/memory-harness.ts'
 
 // Stale handling: the winner detaches at once, waits up to staleWait, or refreshes inline. A
 // waitUntil hook lets a serverless winner detach, so only the inline config runs without one.
@@ -65,7 +64,7 @@ interface Command {
 interface Proc {
   name: string
   memory: LruMemory
-  entries: Map<string, Envelope<unknown>>
+  entries: Map<string, { envelope: Envelope<unknown> }>
   internals: ClientInternals
   queue: Command[]
   constraints: Record<Key, number>
@@ -76,6 +75,7 @@ interface Stats {
   staleHits: number
   readPopulations: number
   writePopulations: number
+  unconfirmedHits: number
 }
 
 const redisKeys = createRedisKeys(DEFAULTS.prefix)
@@ -173,6 +173,8 @@ async function runOnce(
   const gate = () => new Promise<void>((resolve) => fetchGates.push(resolve))
   const failures: string[] = []
 
+  // A finite maxTtl below ttl adds misses past the bound and getUnconfirmed after lost replies.
+  const maxTtl = pick([Infinity, 0.3])
   const procs = ['A', 'B'].map((name) => {
     const queue: Command[] = []
     let commands = 0
@@ -202,15 +204,22 @@ async function runOnce(
         enqueue(script.name, [...keys, ...args], () => adapter.run(script, keys, args)),
     }
 
-    const memory = createLruMemory({ maxEntries: 10 })
+    const memory = new LruMemory(10)
     const entries = (memory as any).entries as Proc['entries']
-    const populate = memory.populate.bind(memory)
-    memory.populate = (guard: ReadGuard, envelope, now) => {
+    const confirm = memory.confirm.bind(memory)
+    memory.confirm = (guard: ReadGuard, envelope) => {
       const before = entries.get(guard.key)
-      populate(guard, envelope, now)
+      confirm(guard, envelope)
       if (entries.has(guard.key) && entries.get(guard.key) !== before) {
         stats.readPopulations++
       }
+    }
+    // Only readEntry's Redis-error branch calls it, and it serves whatever comes back.
+    const getUnconfirmed = memory.getUnconfirmed.bind(memory)
+    memory.getUnconfirmed = <T>(key: string) => {
+      const kept = getUnconfirmed<T>(key)
+      if (kept) stats.unconfirmedHits++
+      return kept
     }
     const settle = memory.settle.bind(memory)
     memory.settle = (pending: PendingWrite, outcome) => {
@@ -232,7 +241,7 @@ async function runOnce(
         pollInterval: 0.001,
         ...STALE_HANDLING[stale],
         codec: testCodec,
-        memory: true,
+        memory: { maxTtl },
       }),
       emit: createEventEmitter((event) => {
         if (event.type === 'get' && event.ok && event.source === 'memory') stats.memoryHits++
@@ -367,7 +376,7 @@ async function runOnce(
     const now = fake.getTime()
     for (const proc of procs) {
       for (const key of KEYS) {
-        const entry = proc.entries.get(key)
+        const entry = proc.entries.get(key)?.envelope
         if (!entry) continue
         const at = seqOfValue[key].get(entry.value)
         if (at === undefined) return `${proc.name} memory[${key}]=${entry.value} was never in Redis`
@@ -400,7 +409,7 @@ async function runOnce(
   }
 
   const describe = (problem: string) =>
-    `${problem}\n  seed=${seed} spread=${spread} stale=${stale} order=${order} faults=${faults}\n  ops: ${trace.join(', ')}\n  trace:\n    ${log.slice(-300).join('\n    ')}`
+    `${problem}\n  seed=${seed} spread=${spread} maxTtl=${maxTtl} stale=${stale} order=${order} faults=${faults}\n  ops: ${trace.join(', ')}\n  trace:\n    ${log.slice(-300).join('\n    ')}`
 
   try {
     for (let step = 0; ; step++) {
@@ -483,6 +492,7 @@ for (const faults of FAULTS) {
           staleHits: 0,
           readPopulations: 0,
           writePopulations: 0,
+          unconfirmedHits: 0,
         }
         for (let seed = firstSeed; seed < firstSeed + RUNS; seed++) {
           if (only !== undefined && seed !== only) continue

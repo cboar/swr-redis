@@ -26,8 +26,6 @@ export type ResolvedClientOptions = ReturnType<typeof resolveClientOptions>
 
 export type ResolvedCacheOptions<T, Context> = ReturnType<typeof resolveCacheOptions<T, Context>>
 
-export type ResolvedMemory = NonNullable<ReturnType<typeof resolveMemory>>
-
 export type ResolvedCompression = ReturnType<typeof resolveCompression>
 
 export function resolveClientOptions(
@@ -63,6 +61,8 @@ export function resolveCacheOptions<T, Context>(
 ) {
   if (cache.name !== undefined) requireNonEmpty(cache.name, 'name')
   validateFields({ ...cache, ttl: numeric(cache.ttl), stale: numeric(cache.stale) })
+  const { maxTtl } = cache.memory || {}
+  validateMaxTtl(maxTtl)
   const { shared } = client
   const ttl = cache.ttl ?? shared.ttl ?? DEFAULTS.ttl
   const stale = cache.stale ?? shared.stale ?? DEFAULTS.stale
@@ -86,6 +86,7 @@ export function resolveCacheOptions<T, Context>(
     isFatal: cache.isFatal ?? shared.isFatal,
     codec: cache.codec ?? client.codec,
     memoryEnabled: client.memory !== undefined && cache.memory !== false,
+    memoryMaxTtlMs: toMs(maxTtl ?? client.memory?.maxTtl ?? DEFAULTS.memory.maxTtl),
   }
 }
 
@@ -94,15 +95,16 @@ export function resolveStaleWaitMs(staleWait: number) {
   return toNonNegativeMs(staleWait)
 }
 
-export function resolveMemory(option: SwrClientOptions['memory']) {
+function resolveMemory(option: SwrClientOptions['memory']) {
   if (!option) return undefined
   const { maxEntries, maxTtl } = option === true ? {} : option
   check(maxEntries, isPositiveSafeInteger, 'memory.maxEntries must be a positive safe integer')
-  if (maxTtl !== undefined) requirePositive(maxTtl, 'memory.maxTtl')
-  return {
-    maxEntries: maxEntries ?? DEFAULTS.memory.maxEntries,
-    maxTtlMs: toMs(maxTtl ?? DEFAULTS.memory.maxTtl),
-  }
+  validateMaxTtl(maxTtl)
+  return { maxEntries: maxEntries ?? DEFAULTS.memory.maxEntries, maxTtl }
+}
+
+function validateMaxTtl(maxTtl: number | undefined) {
+  check(maxTtl, (v) => v > 0, 'memory.maxTtl must be a positive number or Infinity')
 }
 
 // `ttl` and `stale` callbacks are validated per result at write time instead.

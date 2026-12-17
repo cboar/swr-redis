@@ -1,8 +1,10 @@
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import type { Envelope } from '../src/envelope.ts'
-import type { LruMemory } from '../src/memory.ts'
-import { createLruMemory } from './helpers/memory-harness.ts'
+import { LruMemory } from '../src/memory.ts'
+
+// The store stamps reads and writes with Date.now().
+const freezeClock = (t: TestContext) => t.mock.method(Date, 'now', () => 1000)
 
 const envelope = <T>(value: T): Envelope<T> => ({
   value,
@@ -13,87 +15,84 @@ function write(memory: LruMemory, key: string, stored: Envelope<unknown>): void 
   memory.settle(memory.beginWrite({ key, envelope: stored }), 'populate')
 }
 
-function populate(memory: LruMemory, key: string, stored: Envelope<unknown>, now = 1000) {
+function confirm(memory: LruMemory, key: string, stored: Envelope<unknown>) {
   const read = memory.beginRead(key)
-  memory.populate(read, stored, now)
+  memory.confirm(read, stored)
   memory.endRead(read)
 }
 
-test('evicts the least recently used entry; reads and writes refresh recency', () => {
-  const memory = createLruMemory({ maxEntries: 2 })
+test('evicts the least recently used entry; reads and writes refresh recency', (t) => {
+  freezeClock(t)
+  const memory = new LruMemory(2)
   write(memory, 'a', envelope(1))
   write(memory, 'b', envelope(2))
-  assert.equal(memory.get('a', 1000)?.value, 1)
+  assert.equal(memory.get('a', Infinity)?.value, 1)
   write(memory, 'c', envelope(3))
-  assert.equal(memory.get('b', 1000), undefined)
+  assert.equal(memory.get('b', Infinity), undefined)
   write(memory, 'a', envelope(4))
-  populate(memory, 'd', envelope(5))
-  assert.equal(memory.get('c', 1000), undefined)
+  confirm(memory, 'd', envelope(5))
+  assert.equal(memory.get('c', Infinity), undefined)
   assert.deepEqual(
-    ['a', 'd'].map((key) => memory.get(key, 1000)?.value),
+    ['a', 'd'].map((key) => memory.get(key, Infinity)?.value),
     [4, 5],
   )
   assert.equal(memory.entryCount, 2)
 })
 
-test('an entry lives until its freshness or maxTtl after cachedAtMs', () => {
-  // [case, freshUntilMs, read-populate time (undefined: stored by a write), last time memory hits
-  // (undefined: never stored)]
-  const cases: [string, number, number | undefined, number | undefined][] = [
-    ['stored freshness', 1500, undefined, 1499],
-    ['memory cap', 6000, undefined, 1999],
-    ['populate keeps the writer cachedAtMs', 6000, 1800, 1999],
-    ['populate at the memory cap', 6000, 2000, undefined],
-  ]
-  for (const [name, freshUntilMs, populateAt, lastHit] of cases) {
-    const memory = createLruMemory({ maxTtl: 1 })
-    const stored = { value: name, timing: { cachedAtMs: 1000, freshUntilMs, expiresAtMs: 31_000 } }
-    if (populateAt === undefined) write(memory, 'key', stored)
-    else populate(memory, 'key', stored, populateAt)
-    if (lastHit === undefined) {
-      assert.equal(memory.entryCount, 0, name)
-      continue
-    }
-    assert.deepEqual(memory.get('key', lastHit - 300), stored, name)
-    assert.deepEqual(memory.get('key', lastHit), stored, name)
-    assert.equal(memory.get('key', lastHit + 1), undefined, name)
-    assert.equal(memory.entryCount, 0, name)
-  }
+test('an entry past maxTtl misses but stays for getUnconfirmed until its freshness', (t) => {
+  const memory = new LruMemory(10)
+  const stored = { value: 'v', timing: { cachedAtMs: 0, freshUntilMs: 4000, expiresAtMs: 9000 } }
+  let now = 2000
+  t.mock.method(Date, 'now', () => now)
+  confirm(memory, 'key', stored)
+
+  now = 2999
+  assert.equal(memory.get('key', 1000), stored)
+  now = 3000
+  assert.equal(memory.get('key', 1000), undefined)
+  now = 3999
+  assert.equal(memory.getUnconfirmed('key'), stored)
+  now = 4000
+  assert.equal(memory.getUnconfirmed('key'), undefined)
+  assert.equal(memory.get('key', 1000), undefined)
 })
 
-test('settle: a lone write populates and an evicting write removes the key', () => {
-  const memory = createLruMemory()
+test('settle: a lone write populates and an evicting write removes the key', (t) => {
+  freezeClock(t)
+  const memory = new LruMemory(10)
   write(memory, 'key', envelope('written'))
-  assert.equal(memory.get('key', 1000)?.value, 'written')
+  assert.equal(memory.get('key', Infinity)?.value, 'written')
   memory.settle(memory.beginWrite({ key: 'key', envelope: envelope('unknown') }), 'evict')
-  assert.equal(memory.get('key', 1000), undefined)
+  assert.equal(memory.get('key', Infinity), undefined)
   write(memory, 'key', envelope('again'))
   memory.settle(memory.beginWrite({ key: 'key' }), 'populate')
-  assert.equal(memory.get('key', 1000), undefined)
+  assert.equal(memory.get('key', Infinity), undefined)
   assert.equal(memory.versionCount, 0)
 })
 
-test('settle: of two overlapping writes the first populates, the second evicts', () => {
-  const memory = createLruMemory()
+test('settle: of two overlapping writes the first populates, the second evicts', (t) => {
+  freezeClock(t)
+  const memory = new LruMemory(10)
   write(memory, 'key', envelope('old'))
   const first = memory.beginWrite({ key: 'key', envelope: envelope('first') })
   const second = memory.beginWrite({ key: 'key', envelope: envelope('second') })
   memory.settle(second, 'populate')
-  assert.equal(memory.get('key', 1000)?.value, 'second')
+  assert.equal(memory.get('key', Infinity)?.value, 'second')
   memory.settle(first, 'populate')
-  assert.equal(memory.get('key', 1000), undefined)
+  assert.equal(memory.get('key', Infinity), undefined)
   assert.equal(memory.versionCount, 0)
 })
 
-test('settle: a read begun before a settled write cannot populate, but a later read can', () => {
-  const memory = createLruMemory()
+test('settle: a read begun before a settled write cannot confirm, but a later read can', (t) => {
+  freezeClock(t)
+  const memory = new LruMemory(10)
   const older = memory.beginRead('key')
   memory.settle(memory.beginWrite({ key: 'key' }), 'evict')
-  memory.populate(older, envelope('old-read'), 1000)
-  assert.equal(memory.get('key', 1000), undefined)
+  memory.confirm(older, envelope('old-read'))
+  assert.equal(memory.get('key', Infinity), undefined)
   const newer = memory.beginRead('key')
-  memory.populate(newer, envelope('new-read'), 1000)
-  assert.equal(memory.get('key', 1000)?.value, 'new-read')
+  memory.confirm(newer, envelope('new-read'))
+  assert.equal(memory.get('key', Infinity)?.value, 'new-read')
   memory.endRead(older)
   memory.endRead(newer)
   assert.equal(memory.versionCount, 0)

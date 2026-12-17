@@ -286,6 +286,29 @@ for (const waiter of ['cold', 'stale']) {
   })
 }
 
+test('a waiter renews the maxTtl bound from when its value read was sent', async (t) => {
+  const { swr, redis, peer, source, tick } = setup(t, { timers: true, memory: { maxTtl: 2 } })
+  await peer.holdLock('k')
+  const cache = swr.cache({ key: 'k', fetch: source() })
+
+  const pending = cache.get()
+  const poll = redis.pause('waitSnapshot', 'before')
+  await tick(1)
+  await poll.entered
+  await peer.fresh('k', 'v', {
+    freshUntilMs: Date.now() + 10_000,
+    expiresAtMs: Date.now() + 20_000,
+  })
+  await tick(1500)
+  poll.release()
+  assert.equal(await pending, 'v')
+
+  await tick(1999)
+  assert.equal((await cache.getWithMeta()).source, 'memory')
+  await tick(1)
+  assert.equal((await cache.getWithMeta()).source, 'redis')
+})
+
 test('an abort wakes a poll sleep even when another listener stops propagation', async (t) => {
   const { swr, peer, source, tick } = setup(t, { timers: true, pollInterval: 0.1 })
   await peer.holdLock('k')

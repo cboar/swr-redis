@@ -183,12 +183,19 @@ test('invalid memory options are rejected', () => {
     )
   }
 
-  for (const maxTtl of [0, -5, NaN, Infinity, -Infinity]) {
-    assert.throws(
+  const client = resolveClientOptions({ codec: testCodec, memory: true })
+  for (const maxTtl of [0, -5, NaN, -Infinity]) {
+    for (const resolve of [
       () => resolveClientOptions({ codec: testCodec, memory: { maxTtl } }),
-      (err: unknown) => err instanceof SwrValidationError && err.message.includes('memory.maxTtl'),
-      `Expected failure for memory.maxTtl=${String(maxTtl)}`,
-    )
+      () => resolveCacheOptions(client, { key: 'k', fetch: async () => 'ok', memory: { maxTtl } }),
+    ]) {
+      assert.throws(
+        resolve,
+        (err: unknown) =>
+          err instanceof SwrValidationError && err.message.includes('memory.maxTtl'),
+        `Expected failure for memory.maxTtl=${String(maxTtl)}`,
+      )
+    }
   }
 })
 
@@ -277,6 +284,15 @@ test('boundary values are accepted on the client and on a cache', () => {
     })
     resolveCacheOptions(client, { key: 'k', fetch: async () => 'ok', ...options })
   }
+  const withInfiniteMaxTtl = resolveClientOptions({
+    codec: testCodec,
+    memory: { maxTtl: Infinity },
+  })
+  resolveCacheOptions(withInfiniteMaxTtl, {
+    key: 'k',
+    fetch: async () => 'ok',
+    memory: { maxTtl: Infinity },
+  })
 
   // A dynamic ttl callback is accepted without being invoked at registration time.
   resolveCacheOptions(resolveClientOptions({ codec: testCodec }), {
@@ -347,19 +363,30 @@ test('timing options merge field by field, and zero disables staleWait and coold
     fetchTimeout: 5,
     staleWait: 0.25,
     failureCooldown: 0,
+    memory: { maxTtl: 3 },
   })
   const cache = resolveCacheOptions(client, {
     key: 'k',
     fetch: async () => 'v',
     staleWait: 0,
     lockTtl: 0.5,
+    memory: {},
   })
   assert.equal(cache.fetchTimeoutMs, 5000)
   assert.equal(cache.staleWaitMs, 0)
   assert.equal(cache.failureCooldownMs, 0)
   assert.equal(cache.lockTtlMs, 500)
+  assert.equal(cache.memoryEnabled, true)
+  assert.equal(cache.memoryMaxTtlMs, 3000)
+  const unbounded = resolveCacheOptions(client, {
+    key: 'k',
+    fetch: async () => 'v',
+    memory: { maxTtl: Infinity },
+  })
+  assert.equal(unbounded.memoryMaxTtlMs, Infinity)
 
-  const defaults = resolveCacheOptions(resolveClientOptions({ codec: testCodec }), {
+  const plainClient = resolveClientOptions({ codec: testCodec })
+  const defaults = resolveCacheOptions(plainClient, {
     key: 'k',
     fetch: async () => 'v',
     staleWait: Infinity,
@@ -368,6 +395,13 @@ test('timing options merge field by field, and zero disables staleWait and coold
   assert.equal(defaults.staleWaitMs, Infinity)
   assert.equal(defaults.failureCooldownMs, DEFAULTS.failureCooldown * 1000)
   assert.equal(defaults.lockTtlMs, DEFAULTS.lockTtl * 1000)
+
+  const noClientMemory = resolveCacheOptions(plainClient, {
+    key: 'k',
+    fetch: async () => 'v',
+    memory: { maxTtl: 5 },
+  })
+  assert.equal(noClientMemory.memoryEnabled, false)
 })
 
 test('a cache inherits the client compression unless it sets its own', () => {

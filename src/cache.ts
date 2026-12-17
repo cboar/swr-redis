@@ -20,7 +20,7 @@ import {
   type AcquireOutcome,
   type RedisWriteEntry,
 } from './lock.ts'
-import type { MemoryWrite, ReadGuard } from './memory.ts'
+import type { MemoryWrite } from './memory.ts'
 import {
   requireNonNegative,
   requirePositive,
@@ -110,6 +110,9 @@ type PollSnapshot<T> =
   | { status: 'locked' | 'cooldown' | 'unlocked' | 'retry' }
   | { status: 'redis_error'; err: unknown }
 
+type ValueRead<T> =
+  { entry: { envelope: Envelope<T>; fresh: boolean } | undefined } | { redisError: unknown }
+
 type WaitResult<T> =
   | { outcome: 'resolved'; envelope: Envelope<T> }
   | { outcome: 'timeout'; elapsedMs: number; stale?: Envelope<T> }
@@ -173,11 +176,11 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     const useMemory = this.options.memoryEnabled && options?.memory !== false
 
     if (useMemory) {
-      const hit = this.client.memory.get<T>(key, Date.now())
+      const hit = this.client.memory.get<T>(key, this.options.memoryMaxTtlMs)
       if (hit) return { memory: hit }
     }
 
-    const { keys, redis } = this.client
+    const { keys, memory } = this.client
     const waitUntil = options?.waitUntil ?? this.client.waitUntil
     const req: ReadRequest = {
       key,
@@ -190,17 +193,13 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       canDetach: this.client.options.runtime === 'server' || waitUntil !== undefined,
     }
 
-    return this.guardedRead(req, async (guard) => {
-      let buf: Buffer | null
-      try {
-        buf = await redis.get(req.dataKey)
-      } catch (err) {
-        req.signal?.throwIfAborted()
-        return { req, redisError: err }
-      }
-      req.signal?.throwIfAborted()
-      return { req, entry: this.decodeAndPopulate(req, buf, 'usable', guard) }
-    })
+    const read = await this.readValue(req, 'usable')
+    if ('entry' in read) return { req, entry: read.entry }
+    // Serve a fresh entry past maxTtl, so an outage doesn't turn into source load or rejections.
+    const kept = useMemory && memory.getUnconfirmed<T>(key)
+    if (!kept) return { req, redisError: read.redisError }
+    this.emit?.({ type: 'error', reason: 'redis', key, err: read.redisError })
+    return { memory: kept }
   }
 
   async resolveRead(
@@ -246,25 +245,32 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     )
   }
 
-  private async guardedRead<R>(
-    req: ReadRequest,
-    read: (guard: ReadGuard | undefined) => Promise<R>,
-  ) {
-    const { memory } = this.client
+  // The value GET shared by direct reads and waiter polls. The guard opens right before it, so
+  // `maxTtl` counts from when it was sent.
+  private async readValue(req: ReadRequest, accept: Accept): Promise<ValueRead<T>> {
+    const { redis, memory } = this.client
     const guard = req.useMemory ? memory.beginRead(req.key) : undefined
     try {
-      return await read(guard)
+      let buf: Buffer | null
+      try {
+        buf = await redis.get(req.dataKey)
+      } catch (err) {
+        req.signal?.throwIfAborted()
+        return { redisError: err }
+      }
+      req.signal?.throwIfAborted()
+      // Without a fresh entry Redis no longer holds the kept one, so a later outage must not serve
+      // it. Evicting first covers a decode that throws.
+      if (guard) memory.confirm(guard, undefined)
+      const entry = this.decodeEntry(req, buf, accept)
+      if (guard && entry?.fresh) memory.confirm(guard, entry.envelope)
+      return { entry }
     } finally {
       memory.endRead(guard)
     }
   }
 
-  private decodeAndPopulate(
-    req: ReadRequest,
-    buf: Buffer | null,
-    accept: Accept,
-    guard: ReadGuard | undefined,
-  ) {
+  private decodeEntry(req: ReadRequest, buf: Buffer | null, accept: Accept) {
     if (!buf) return undefined
     const header = readEnvelopeHeader(buf)
     // An unknown format is expected during a deploy, so it reads as a miss rather than an error.
@@ -278,19 +284,16 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     if (!isAcceptable(timing, accept, now)) return undefined
 
     const fresh = now < timing.freshUntilMs
-    const keep = fresh ? guard : undefined
     let value: T
     try {
       const payload = readEnvelopePayload(buf, header)
-      value = this.options.codec.decode(keep ? ownBytes(payload) : payload)
+      value = this.options.codec.decode(fresh && req.useMemory ? ownBytes(payload) : payload)
     } catch (err) {
       if (!req.signal?.aborted)
         this.emit?.({ type: 'error', reason: 'unreadable', key: req.key, err })
       throw err
     }
-    const envelope = { value, timing }
-    if (keep) this.client.memory.populate(keep, envelope, now)
-    return { envelope, fresh }
+    return { envelope: { value, timing }, fresh }
   }
 
   private async tryLock(req: CacheRequest<Context>): Promise<LockAttempt> {
@@ -350,7 +353,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       result = await this.waitForEntry(req, stale)
     } catch (err) {
       if (req.signal?.aborted) throw req.signal.reason
-      // waitForEntry only throws non-abort errors from decodeAndPopulate.
+      // waitForEntry only throws non-abort errors from decodeEntry.
       if (!isUsable(stale)) throw err
       return cached(stale, 'redis')
     }
@@ -405,41 +408,31 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
 
   // Only the script's atomic reply decides anything about the lock; the follow-up GET only
   // supplies a value.
-  private pollSnapshot(req: CacheRequest<Context>, accept: Accept): Promise<PollSnapshot<T>> {
-    return this.guardedRead(req, async (guard) => {
-      const { redis } = this.client
-      const { signal } = req
-      let headerBytes: Buffer
-      let lock: Buffer | null
-      try {
-        ;[headerBytes, lock] = await waitSnapshot(
-          redis,
-          req.dataKey,
-          req.lockKey,
-          ENVELOPE_HEADER_SIZE - 1,
-        )
-      } catch (err) {
-        signal?.throwIfAborted()
-        return { status: 'redis_error', err }
-      }
+  private async pollSnapshot(req: CacheRequest<Context>, accept: Accept): Promise<PollSnapshot<T>> {
+    const { signal } = req
+    let headerBytes: Buffer
+    let lock: Buffer | null
+    try {
+      ;[headerBytes, lock] = await waitSnapshot(
+        this.client.redis,
+        req.dataKey,
+        req.lockKey,
+        ENVELOPE_HEADER_SIZE - 1,
+      )
+    } catch (err) {
       signal?.throwIfAborted()
+      return { status: 'redis_error', err }
+    }
+    signal?.throwIfAborted()
 
-      const header = readEnvelopeHeader(headerBytes)
-      if (header && isAcceptable(header.timing, accept, Date.now())) {
-        let buf: Buffer | null
-        try {
-          buf = await redis.get(req.dataKey)
-        } catch (err) {
-          signal?.throwIfAborted()
-          return { status: 'redis_error', err }
-        }
-        signal?.throwIfAborted()
-        const entry = this.decodeAndPopulate(req, buf, accept, guard)
-        return entry ? { status: 'hit', envelope: entry.envelope } : { status: 'retry' }
-      }
-      if (!lock) return { status: 'unlocked' }
-      return { status: isCooldownMarker(lock) ? 'cooldown' : 'locked' }
-    })
+    const header = readEnvelopeHeader(headerBytes)
+    if (header && isAcceptable(header.timing, accept, Date.now())) {
+      const read = await this.readValue(req, accept)
+      if ('redisError' in read) return { status: 'redis_error', err: read.redisError }
+      return read.entry ? { status: 'hit', envelope: read.entry.envelope } : { status: 'retry' }
+    }
+    if (!lock) return { status: 'unlocked' }
+    return { status: isCooldownMarker(lock) ? 'cooldown' : 'locked' }
   }
 
   private async refreshAsOwner(req: CacheRequest<Context>, lock: RedisLock, stale?: Envelope<T>) {

@@ -127,13 +127,26 @@ aborts the shared direct fetch, since nobody else can use its result.
 The optional per-client LRU serves fresh entries only, leaving stale handling
 to Redis coordination. Once a local write settles, a memory hit on that client
 never returns a value older than that write in Redis execution order. Other
-clients can still serve their own fresh copies until expiry or eviction.
+clients can still serve their own fresh copies until `maxTtl` or expiry.
 
 To preserve that guarantee, concurrent or uncertain local writes evict the
 memory entry so the next read goes to Redis: client replies alone cannot
 establish which value Redis kept. Even a commit that reports a lost lock is
 uncertain, because a lost reply followed by a resend can apply the write on the
 first attempt before the retry finds the lock gone.
+
+`maxTtl` counts from when the confirming Redis command was sent, not from its
+reply, so a slow reply or a frozen process can't stretch the bound. It uses
+`Date.now()` because monotonic clocks stop during a serverless freeze. Every
+fresh Redis read renews it, even with an unchanged `cachedAtMs`, since two writes
+can share a millisecond. A hit past the bound waits for Redis rather than
+re-reading in the background, which would let lag grow with the gap between
+requests.
+
+Entries past `maxTtl` stay in memory while fresh, so a failed re-read can serve
+them instead of turning an outage into source load. A successful read without a
+fresh entry evicts before decoding, so an outage can't revive data Redis no
+longer holds.
 
 ## Codecs
 
@@ -151,10 +164,11 @@ The type letter goes after the hash tag (`SWR2:{<ns>|<key>}:D`) so data and lock
 hash the same text for any key. The namespace percent-escapes `%`, `|` and `}`
 in `prefix`, so the first `|` always ends it and it can't close the tag. A `:`
 separator would have needed escaping in the common `app:env` prefix. Keys escape
-`%` and `}` so Redis hashes the whole key and nested JSON keys still spread
-across slots. Braces in keys never act as hash tags, since the library can't
-tell a deliberate tag from data. A client `keyPrefix` tag pins a client to one
-slot instead.
+`%` and `}` so nested JSON keys still spread across slots. Braces in keys never
+act as hash tags, since the library can't tell a deliberate tag from data. The
+escaping kept the `SWR2` prefix: only keys containing `}` or `%` moved, and an
+old and new key collide only during a rolling deploy of an app that uses both
+forms.
 
 ## Redis clients
 

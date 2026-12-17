@@ -43,8 +43,9 @@ export interface SwrSharedOptions {
    */
   stale?: SwrStaleOption<unknown, unknown>
   /**
-   * Behavior when Redis fails and no stale value can be served. Both strategies return an
-   * unexpired stale value when one is available. Default: `'availability'`.
+   * Behavior when Redis fails and the cache has no unexpired stale value or fresh memory copy to
+   * serve. Both strategies serve one of those when available, even a memory copy past
+   * `memory.maxTtl`. Default: `'availability'`.
    * - `'availability'`: Fetch from source without caching, sharing one fetch per key within a cache
    *   instance. Failed `set`/`invalidate` calls resolve.
    * - `'protect-source'`: Reject on pre-fetch Redis errors and failed explicit writes or invalidations.
@@ -112,7 +113,7 @@ export interface SwrClientOptions extends SwrSharedOptions {
     | {
         /** Maximum entries in the LRU cache. Default: `1000`. */
         maxEntries?: number
-        /** Maximum retention in seconds from the original write, capped by the entry's fresh `ttl`. Default: entry fresh `ttl`. */
+        /** Seconds a memory hit may lag Redis, from when this client last read or wrote the entry there. Capped by the entry's fresh `ttl`. Default: `Infinity`. */
         maxTtl?: number
       }
   /** Serializer for every cache on this client. Import one from `swr-redis/codecs/*`. */
@@ -205,8 +206,8 @@ export interface SwrCacheOptions<
   ttl?: SwrTtlOption<NoInfer<T>, NoInfer<Context>>
   /** Stale window in seconds after `ttl`, or a callback. Default: client `stale`. */
   stale?: SwrStaleOption<NoInfer<T>, NoInfer<Context>>
-  /** Disable the client's in-memory cache for this cache. */
-  memory?: false
+  /** `false` skips memory for this cache. `maxTtl` overrides the client's `memory.maxTtl` for this cache's reads. */
+  memory?: false | { maxTtl?: number }
   /** Optional low-cardinality label reported as `event.cache`. */
   name?: string
   /** Codec for this cache. Default: the client's `codec`. */

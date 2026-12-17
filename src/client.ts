@@ -27,7 +27,7 @@ export function wireClient(redis: RedisAdapter, options: Omit<SwrClientOptions, 
   const internals = createClientInternals({
     redis,
     keys: createRedisKeys(resolved.prefix),
-    memory: resolved.memory ? new LruMemory(resolved.memory) : disabledMemory,
+    memory: resolved.memory ? new LruMemory(resolved.memory.maxEntries) : disabledMemory,
     options: resolved,
     emit: createEventEmitter(onEvent),
     waitUntil,

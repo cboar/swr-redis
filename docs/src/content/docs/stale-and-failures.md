@@ -76,7 +76,9 @@ await redis.close() // ioredis: redis.quit()
 
 Set `failureStrategy` to control behavior when a Redis command fails (such as a
 refused connection, command timeout, or lost reply) and no unexpired stale value
-can be served. Slow source fetches and fetch errors are not Redis failures.
+can be served. If a fresh memory copy exists, the cache serves it and emits an
+`error` event instead. Slow source fetches and fetch errors are not Redis
+failures.
 
 - **`'availability'`** (default) fetches directly from the source without
   caching, sharing one in-flight fetch per key within each cache instance
