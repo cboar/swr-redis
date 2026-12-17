@@ -3,7 +3,7 @@ title: Stale data, timeouts, and failures
 description: Configure stale handling, fetch timeouts, caller cancellation, serverless background refreshes, and Redis failure strategies in swr-redis.
 ---
 
-For how per-key Redis locks prevent concurrent fetches, see
+For how per-key Redis locks coordinate fetches, see
 [Prevent cache stampedes](/swr-redis/cache-stampede/). This page covers stale
 reads, timeouts, background refresh lifecycles, and Redis failure strategies.
 
