@@ -148,10 +148,13 @@ a cache expecting `'decoded'`.
 ## Redis keys
 
 The type letter goes after the hash tag (`SWR2:{<ns>|<key>}:D`) so data and lock
-hash the same text for any key, including keys with braces, which stay
-unescaped. The namespace percent-escapes only `%`, `|` and `}` in `prefix`, so
-the first `|` always ends it and it can't close the tag. A `:` separator would
-have needed escaping in the common `app:env` prefix.
+hash the same text for any key. The namespace percent-escapes `%`, `|` and `}`
+in `prefix`, so the first `|` always ends it and it can't close the tag. A `:`
+separator would have needed escaping in the common `app:env` prefix. Keys escape
+`%` and `}` so Redis hashes the whole key and nested JSON keys still spread
+across slots. Braces in keys never act as hash tags, since the library can't
+tell a deliberate tag from data. A client `keyPrefix` tag pins a client to one
+slot instead.
 
 ## Redis clients
 

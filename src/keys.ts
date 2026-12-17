@@ -1,13 +1,15 @@
 import { SwrValidationError } from './errors.ts'
 
 // The hash tag opens before the non-empty namespace and the type letter follows it, so data and
-// lock hash the same text and share a Cluster slot even when the key contains braces.
+// lock hash the same text and share a Cluster slot.
 export function createRedisKeys(prefix: string) {
-  // `|` ends the namespace and `}` would end the tag. Escaping `%` too keeps distinct prefixes distinct.
+  // `|` ends the namespace and `}` would end the tag. Escaping `%` too keeps distinct values distinct.
   const ns = prefix.replace(/[%|}]/g, encodeURIComponent)
+  // Escaping `}` makes Redis hash the whole key, so nested JSON keys still spread across slots.
+  const tag = (key: string) => `SWR2:{${ns}|${key.replace(/[%}]/g, encodeURIComponent)}}`
   return {
-    data: (key: string) => `SWR2:{${ns}|${key}}:D`,
-    lock: (key: string) => `SWR2:{${ns}|${key}}:L`,
+    data: (key: string) => `${tag(key)}:D`,
+    lock: (key: string) => `${tag(key)}:L`,
   }
 }
 
