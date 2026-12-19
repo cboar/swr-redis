@@ -259,7 +259,7 @@ export type SwrGetResult<T> =
   | {
       readonly value: T
       readonly source: 'fetch'
-      /** Set only when Redis confirmed this call's write, not for `SwrNoCache` or failed writes. */
+      /** Missing if the value was not cached in Redis, such as for `SwrNoCache` or a failed write. */
       readonly timing?: SwrEntryTiming
     }
   | { readonly value: T; readonly source: 'direct'; readonly timing?: undefined }
@@ -283,7 +283,7 @@ export interface SwrCache<T = unknown, Context = void> {
   /**
    * Calls `fetch` now while readers keep the current value. Resolves with `undefined` without
    * fetching if another caller is already fetching this key or a recent fetch failed. The result
-   * includes `timing` only if Redis confirmed the write.
+   * has no `timing` if the value was not cached in Redis.
    */
   refresh: (
     context: Context,

@@ -41,13 +41,29 @@ export default defineConfig({
       },
       sidebar: [
         { label: 'Getting started', slug: 'index' },
-        { label: 'Cache stampedes', slug: 'cache-stampede' },
-        { label: 'Codecs', slug: 'codecs' },
-        { label: 'Configuration', slug: 'configuration' },
-        { label: 'Fetch results', slug: 'fetch-results' },
-        { label: 'Stale data & failures', slug: 'stale-and-failures' },
-        { label: 'Paginated lists', slug: 'pagination' },
-        { label: 'Observability & errors', slug: 'observability' },
+        {
+          label: 'Using the cache',
+          items: [
+            { label: 'Cache methods', slug: 'cache-methods' },
+            { label: 'Fetch results', slug: 'fetch-results' },
+            { label: 'Paginated lists', slug: 'pagination' },
+          ],
+        },
+        {
+          label: 'Behavior',
+          items: [
+            { label: 'Cache stampedes', slug: 'cache-stampede' },
+            { label: 'Stale data & failures', slug: 'stale-and-failures' },
+          ],
+        },
+        {
+          label: 'Reference',
+          items: [
+            { label: 'Configuration', slug: 'configuration' },
+            { label: 'Codecs & compression', slug: 'codecs' },
+            { label: 'Observability & errors', slug: 'observability' },
+          ],
+        },
       ],
     }),
   ],
