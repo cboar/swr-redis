@@ -57,6 +57,22 @@ export function lockContract<Raw extends RawRedis>(
     },
   )
 
+  contract('RedisLock.takeover: replaces an owner or cooldown marker', async (redis, raw) => {
+    const displaced = new RedisLock(redis, 'lock:{takeover:1}')
+    const first = new RedisLock(redis, 'lock:{takeover:1}')
+    const second = new RedisLock(redis, 'lock:{takeover:1}')
+
+    assert.equal(await displaced.acquire(5000), 'acquired')
+    assert.equal(await first.takeover(5000), 'acquired')
+    assert.deepEqual(await redis.get(first.key), first.token)
+    // A token written by SET must match the one the Lua scripts compare.
+    assert.equal(await first.cooldown(5000), true)
+
+    assert.equal(await second.takeover(7000), 'acquired')
+    assert.deepEqual(await redis.get(second.key), second.token)
+    await assertTtl(raw, second.key, 7000)
+  })
+
   contract(
     'COMMIT_AND_RELEASE_SCRIPT: atomically sets data key and unlinks lock',
     async (redis, raw) => {

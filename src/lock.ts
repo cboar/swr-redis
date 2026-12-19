@@ -168,6 +168,13 @@ export class RedisLock {
     return String(await this.runAsOwner(SCRIPTS.acquireLock, String(ttlMs))) as AcquireOutcome
   }
 
+  // Replaces any owner or cooldown marker. Every script checks the token, so the displaced owner
+  // can't commit, extend, cool down or release this lock.
+  async takeover(ttlMs: number) {
+    await this.redis.set(this.key, this.token, ttlMs)
+    return 'acquired' as const
+  }
+
   async extend(ttlMs: number) {
     return isYes(await this.runAsOwner(SCRIPTS.extendLock, String(ttlMs)))
   }

@@ -47,7 +47,8 @@ export interface SwrSharedOptions {
    * Both strategies serve one of those when available, even a memory copy past `memory.maxTtl`, and
    * report each Redis failure as an `error` event. Default: `'availability'`.
    * - `'availability'`: `get` calls `fetch` without caching the result, sharing one call per key
-   *   within this cache. Other methods resolve, and `peek` and `refresh` resolve with `undefined`.
+   *   within this cache, and `refresh` makes its own uncached call. `peek` resolves with
+   *   `undefined`, and other methods resolve.
    * - `'protect-source'`: Calls reject with `SwrRedisError` without calling `fetch`.
    */
   failureStrategy?: 'availability' | 'protect-source'
@@ -65,7 +66,7 @@ export interface SwrSharedOptions {
   staleWait?: number
   /**
    * How long the cache waits before fetching a key again after a fetch fails or times out, in
-   * seconds. Set `0` to retry at once. Default: `1`.
+   * seconds. `refresh` fetches without waiting. Set `0` to retry at once. Default: `1`.
    */
   failureCooldown?: number
   /**
@@ -267,6 +268,9 @@ export type SwrGetResult<T> =
     }
   | { readonly value: T; readonly source: 'direct'; readonly timing?: undefined }
 
+/** The value `refresh()` returns, from its own `fetch` call. */
+export type SwrRefreshResult<T> = Extract<SwrGetResult<T>, { source: 'fetch' | 'direct' }>
+
 export interface SwrCache<T = unknown, Context = void> {
   get: (context: Context, options?: SwrGetOptions) => Promise<T>
   getWithMeta: (context: Context, options?: SwrGetOptions) => Promise<SwrGetResult<T>>
@@ -288,15 +292,17 @@ export interface SwrCache<T = unknown, Context = void> {
     options?: Pick<SwrGetOptions, 'signal' | 'memory'>,
   ) => Promise<SwrPeekResult<T> | undefined>
   /**
-   * Calls `fetch` now while readers keep the current value. Resolves with `undefined` without
-   * fetching if another caller is already fetching this key, a recent fetch failed, or Redis fails
-   * before the fetch under `'availability'`. The result has no `timing` if the write to Redis
-   * failed or was skipped.
+   * Calls `fetch` now while readers keep the current value, even if another caller is already
+   * fetching this key or a recent fetch failed. Once Redis grants this call the lock, a fetch that
+   * was already running can no longer store its result. The call rejects if `fetch` fails. The
+   * result has no `timing` if the write to Redis failed or was skipped. If Redis fails before the
+   * fetch under `'availability'`, it fetches without caching and resolves with `source: 'direct'`.
+   * A fetch that was already running can then still store its result.
    */
   refresh: (
     context: Context,
     options?: Omit<SwrGetOptions, 'staleWait'>,
-  ) => Promise<Extract<SwrGetResult<T>, { source: 'fetch' }> | undefined>
+  ) => Promise<SwrRefreshResult<T>>
   /**
    * Marks the cached value stale, so the next `get` refreshes it and can serve the old value
    * meanwhile. A `fetch` that is already running for this key won't store its result.

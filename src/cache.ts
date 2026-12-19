@@ -77,10 +77,10 @@ export interface GetOutcome<R> {
   readonly stale: boolean
 }
 
-type LockAttempt =
-  | { status: 'acquired'; lock: RedisLock }
-  | { status: Exclude<AcquireOutcome, 'acquired'> }
-  | { status: 'redis_error'; err: unknown }
+type TakeoverAttempt =
+  { status: 'acquired'; lock: RedisLock } | { status: 'redis_error'; err: unknown }
+
+type LockAttempt = TakeoverAttempt | { status: Exclude<AcquireOutcome, 'acquired'> }
 
 // `value` is returned to the caller for a primary write and ignored for secondary writes.
 type PreparedWrite<V = unknown> = RedisWriteEntry &
@@ -270,19 +270,11 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     return undefined
   }
 
-  // Fetches even over a fresh entry, which readers keep until the commit replaces it.
   async refresh(context: Context, options?: Omit<SwrGetOptions, 'staleWait'>) {
-    const key = this.options.keyOf(context)
-    const req = { ...this.request(key, options), context }
-    const attempt = await this.tryLock(req)
-    if (attempt.status === 'redis_error') this.reportRedisFailure(key, attempt.err)
-    if (attempt.status !== 'acquired') return undefined
-
-    const done = this.runRefresh(req, attempt.lock, 'refresh')
-    this.client.track(done, req.waitUntil)
-    const outcome = await awaitWithin(done, req.signal)
-    if (outcome.kind === 'failed') throw outcome.err
-    return outcome.result
+    const req = { ...this.request(this.options.keyOf(context), options), context }
+    const attempt = await this.tryLock(req, 'takeover')
+    if (attempt.status === 'redis_error') return this.onRedisError(req, attempt.err, 'refresh')
+    return this.refreshOwned(req, attempt.lock, 'refresh')
   }
 
   async markStale(context: Context) {
@@ -350,13 +342,18 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     return { envelope: { value, timing }, fresh }
   }
 
-  private async tryLock(req: CacheRequest<Context>): Promise<LockAttempt> {
+  private tryLock(req: CacheRequest<Context>, mode: 'takeover'): Promise<TakeoverAttempt>
+  private tryLock(req: CacheRequest<Context>): Promise<LockAttempt>
+  private async tryLock(
+    req: CacheRequest<Context>,
+    mode: 'acquire' | 'takeover' = 'acquire',
+  ): Promise<LockAttempt> {
     const { signal } = req
     signal?.throwIfAborted()
     const lock = new RedisLock(this.client.redis, req.lockKey)
     let outcome: AcquireOutcome
     try {
-      outcome = await lock.acquire(this.options.lockTtlMs)
+      outcome = await lock[mode](this.options.lockTtlMs)
     } catch (err) {
       // Redis may have granted the lock before the reply was lost.
       this.releaseInBackground(req, lock)
@@ -389,8 +386,9 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
         return req.staleWaitMs === 0 ? cached(stale, 'redis') : this.wait(req, stale)
       case 'acquired':
         // An expired snapshot refreshes as a cold miss.
-        const snapshot = usable ? stale : undefined
-        return this.refreshAsOwner(req, attempt.lock, snapshot)
+        return usable
+          ? this.refreshStale(req, attempt.lock, stale)
+          : this.refreshOwned(req, attempt.lock, 'miss')
     }
   }
 
@@ -398,7 +396,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     const attempt = await this.tryLock(req)
     if (attempt.status === 'redis_error') return this.onRedisError(req, attempt.err)
     if (attempt.status !== 'acquired') return this.wait(req)
-    return this.refreshAsOwner(req, attempt.lock)
+    return this.refreshOwned(req, attempt.lock, 'miss')
   }
 
   private async wait(req: CacheRequest<Context>, stale?: Envelope<T>): Promise<SwrGetResult<T>> {
@@ -423,7 +421,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
           ? this.serveStaleAfterRedisError(req.key, stale, result.err)
           : this.onRedisError(req, result.err)
       case 'lock_takeover':
-        return this.refreshAsOwner(req, result.lock)
+        return this.refreshOwned(req, result.lock, 'miss')
     }
   }
 
@@ -489,13 +487,25 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     return { status: isCooldownMarker(lock) ? 'cooldown' : 'locked' }
   }
 
-  private async refreshAsOwner(req: CacheRequest<Context>, lock: RedisLock, stale?: Envelope<T>) {
-    const done = this.runRefresh(req, lock, stale ? 'stale' : 'miss', stale)
+  private async refreshOwned(
+    req: CacheRequest<Context>,
+    lock: RedisLock,
+    trigger: Exclude<FetchTrigger, 'stale'>,
+  ): Promise<Fetched<T>> {
+    const done = this.runRefresh(req, lock, trigger)
+    this.client.track(done, req.waitUntil)
+    const outcome = await awaitWithin(done, req.signal)
+    if (outcome.kind === 'failed') throw outcome.err
+    return outcome.result
+  }
+
+  private async refreshStale(req: CacheRequest<Context>, lock: RedisLock, stale: Envelope<T>) {
+    const done = this.runRefresh(req, lock, 'stale', stale)
     this.client.track(done, req.waitUntil)
 
     // Leaving via `signal` or `staleWait` detaches the caller; the refresh keeps running.
     // Serverless without a hook ignores staleWait: the winner waits for its refresh.
-    if (stale && req.canDetach) {
+    if (req.canDetach) {
       // Return without awaiting so a microtask-fast refresh can't beat a 0 ms staleWait.
       if (req.staleWaitMs === 0) return cached(stale, 'redis')
       const outcome = await awaitWithin(done, req.signal, req.staleWaitMs)
@@ -578,7 +588,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       return
     }
     try {
-      // A false return means set() or invalidate() cleared the lock first, so no marker is needed.
+      // A false return means ownership was lost, so no marker is needed.
       await lock.cooldown(failureCooldownMs)
     } catch (err) {
       this.emit?.({ type: 'error', reason: 'redis', key: req.key, err })
@@ -603,15 +613,17 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     }
   }
 
-  private async onRedisError(req: CacheRequest<Context>, err: unknown) {
+  private async onRedisError(
+    req: CacheRequest<Context>,
+    err: unknown,
+    trigger: Exclude<FetchTrigger, 'stale'> = 'miss',
+  ) {
     this.reportRedisFailure(req.key, err)
-    return this.fetchDirect(req)
-  }
-
-  private async fetchDirect(req: CacheRequest<Context>) {
     req.signal?.throwIfAborted()
-    const outcome = await this.directFetches.run(req.directKey ?? req.key, req.signal, () =>
-      this.startFetch(req.key, 'miss', true, async (signal) => {
+    // A shared direct fetch may have started before this refresh was called.
+    const directKey = trigger === 'refresh' ? undefined : (req.directKey ?? req.key)
+    const outcome = await this.directFetches.run(directKey, req.signal, () =>
+      this.startFetch(req.key, trigger, true, async (signal) => {
         const value = await this.fetchUncached(req, signal)
         // A source that ignores the signal can resolve after abort. Skip the codec for that
         // discarded result.
@@ -619,8 +631,8 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
         return this.toDelivered(value)
       }),
     )
-    if (outcome.status === 'resolved') return { value: outcome.value, source: 'direct' as const }
-    throw outcome.err
+    if (outcome.status !== 'resolved') throw outcome.err
+    return { value: outcome.value, source: 'direct' as const }
   }
 
   private async fetchUncached(req: CacheRequest<Context>, signal: AbortSignal) {

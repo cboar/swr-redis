@@ -80,7 +80,8 @@ Redis failure.
   decode or decompress the value. The cache treats an unknown format as a
   missing value.
 - **`lock_lost`** means the cache skipped the write because the fetch's lock
-  expired or a call such as `set` or `invalidate` cleared it.
+  expired, or because a call such as `set`, `invalidate`, or `refresh` stopped
+  that fetch from caching its result.
 
 ## Errors
 
@@ -89,7 +90,7 @@ Every error the library throws extends `SwrCacheError`, which extends `Error`.
 | Class | Thrown when | Useful fields |
 | --- | --- | --- |
 | `SwrValidationError` | An option, key, or other input passed to the library is invalid. | |
-| `SwrRedisError` | Under `'protect-source'`, Redis fails during a call. `get` throws it only if Redis fails before the fetch and no cached value is available. | `key`, `keys`, `cause` |
+| `SwrRedisError` | Under `'protect-source'`, Redis fails during a call. `get` throws it only if Redis fails before the fetch and no cached value is available. `refresh` throws it only if Redis fails before the fetch. | `key`, `keys`, `cause` |
 | `SwrTimeoutError` | Waiting for another caller's fetch, or the fetch itself, takes longer than `fetchTimeout` and no stale value is available. `phase` tells you which one timed out. | `key`, `elapsedMs`, `phase` |
 
 When a `signal` you pass to `get` times out, the call rejects with the signal's

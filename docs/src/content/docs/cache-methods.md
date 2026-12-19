@@ -111,13 +111,20 @@ const result = await userCache.refresh('u_123')
 `memory`, and
 [`waitUntil`](/swr-redis/stale-and-failures/#background-refresh-lifecycle).
 
-If another caller is already fetching the key, or the cache is waiting to retry
-after a failed fetch, `refresh` returns `undefined` without fetching. It also
-returns `undefined` if Redis fails before the fetch under the default
-`failureStrategy`.
-**Use `invalidate` when readers must not see the old value.** If `refresh`
-returns `undefined`, a fetch that started before your change can still cache
-the old value.
+`refresh` always calls `fetch`, even if another caller is already fetching the
+key or a recent fetch failed. Once Redis grants `refresh` the lock, a fetch that
+was already running still returns its value to its caller but can no longer cache
+it. If `fetch` fails, `refresh` rejects and the old value stays cached.
+
+Under the default `failureStrategy`, if Redis fails before the fetch, `refresh`
+fetches the value without caching it and returns it with `source: 'direct'`. A
+fetch that was already running can then still cache its value. If Redis fails
+while storing the new value, `refresh` returns it without `timing`.
+
+**Use `set` for keys that change again before `fetch` finishes.** Each `refresh`
+stops the previous one from caching its result, so if you call `refresh` after
+every change, the cache may never store a new value. Calling `markStale` after
+every change has the same problem.
 
 ## `markStale()`: refresh on the next read
 

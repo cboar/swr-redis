@@ -11,6 +11,7 @@ import {
   type SwrFetchMeta,
   type SwrGetResult,
   type SwrPeekResult,
+  type SwrRefreshResult,
   type SwrGenericCodec,
   type SwrCodec,
   type SwrEvent,
@@ -85,9 +86,13 @@ expectType<Promise<{ id: string; aborted: boolean }>>(userCache.get('u_1'))
 expectType<Promise<SwrPeekResult<{ id: string; aborted: boolean }> | undefined>>(
   userCache.peek('u_1'),
 )
-expectType<
-  Promise<Extract<SwrGetResult<{ id: string; aborted: boolean }>, { source: 'fetch' }> | undefined>
->(userCache.refresh('u_1', { memory: false, waitUntil: () => {} }))
+expectType<Promise<SwrRefreshResult<{ id: string; aborted: boolean }>>>(
+  userCache.refresh('u_1', { memory: false, waitUntil: () => {} }),
+)
+const refreshed = await userCache.refresh('u_1')
+expectType<'fetch' | 'direct'>(refreshed.source)
+expectType<typeof refreshed.source>('fetch')
+expectType<typeof refreshed.source>('direct')
 expectType<Promise<void>>(userCache.markStale('u_1'))
 // @ts-expect-error peek does not accept staleWait.
 userCache.peek('u_1', { staleWait: 0 })

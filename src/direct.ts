@@ -9,16 +9,24 @@ interface Entry<T> {
 export class DirectFetches<T> {
   private readonly inFlight = new Map<string, Entry<T>>()
 
-  // Joins an active fetch or starts one; rejects only when signal aborts first.
-  async run(key: string, signal: AbortSignal | undefined, start: () => BoundedFetch<T>) {
-    const entry = this.inFlight.get(key) ?? this.open(key, start)
+  // Joins an active fetch or starts one, unshared when `key` is undefined. Rejects only when
+  // signal aborts first.
+  async run(
+    key: string | undefined,
+    signal: AbortSignal | undefined,
+    start: () => BoundedFetch<T>,
+  ) {
+    const entry =
+      key === undefined
+        ? { fetch: start(), callers: 0 }
+        : (this.inFlight.get(key) ?? this.open(key, start))
     entry.callers++
     try {
       return await awaitWithin(entry.fetch.result, signal)
     } catch (err) {
       if (--entry.callers === 0) {
         // Remove first so an abort listener that calls get() starts a fresh fetch.
-        this.remove(key, entry)
+        if (key !== undefined) this.remove(key, entry)
         entry.fetch.abort()
       }
       throw err

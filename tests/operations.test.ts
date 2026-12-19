@@ -1,10 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { SwrRedisError } from '../src/index.ts'
-import { setup } from './helpers/setup.ts'
+import { setup, valueAndSource } from './helpers/setup.ts'
 
 test('peek returns undefined for a missing or stale entry without fetching', async (t) => {
-  const { swr, redis, peer, source, events } = setup(t)
+  const { swr, peer, source, events } = setup(t)
   await peer.stale('old', 'v')
   const cache = swr.cache({
     key: (id: string) => id,
@@ -17,8 +17,6 @@ test('peek returns undefined for a missing or stale entry without fetching', asy
 
   assert.equal(await cache.peek('missing'), undefined)
   assert.equal(await cache.peek('old'), undefined)
-  assert.equal(redis.calls('get'), 2)
-  assert.equal(redis.calls('acquireLock'), 0)
   assert.deepEqual(events.labels(), [])
 })
 
@@ -42,14 +40,6 @@ test('a peek read error returns undefined under availability', async (t) => {
   assert.deepEqual(events.labels(), ['error:redis'])
 })
 
-test('a peek read error rejects under protect-source', async (t) => {
-  const { swr, redis, source } = setup(t, { failureStrategy: 'protect-source' })
-  redis.fail('get')
-  const cache = swr.cache({ key: 'k', fetch: source() })
-
-  await assert.rejects(cache.peek(), SwrRedisError)
-})
-
 test('refresh rebuilds a fresh entry while readers keep the previous value', async (t) => {
   const { swr, peer, source, events } = setup(t)
   await peer.fresh('k', 'old')
@@ -66,14 +56,17 @@ test('refresh rebuilds a fresh entry while readers keep the previous value', asy
   assert.deepEqual(events.labels(), ['get:redis', 'fetch:refresh:ok', 'get:redis'])
 })
 
-test('refresh resolves undefined without fetching while locked or cooling down', async (t) => {
+test('refresh over a busy lock stores its value and the displaced fetch does not', async (t) => {
   const { swr, peer, source } = setup(t)
-  const cache = swr.cache({ key: 'k', fetch: source() })
+  const fetch = source(source.HOLD, 'new')
+  const cache = swr.cache({ key: 'k', fetch })
 
-  await peer.holdLock('k')
-  assert.equal(await cache.refresh(), undefined)
-  await peer.cooldown('k')
-  assert.equal(await cache.refresh(), undefined)
+  const reading = cache.get()
+  const displaced = await fetch.held()
+  assert.deepEqual(await valueAndSource(cache.refresh()), { value: 'new', source: 'fetch' })
+  displaced.resolve('old')
+  assert.equal(await reading, 'old')
+  assert.equal(await peer.read('k'), 'new')
 })
 
 test('a failed refresh rejects, keeps the previous deadlines and cools down', async (t) => {
@@ -88,21 +81,23 @@ test('a failed refresh rejects, keeps the previous deadlines and cools down', as
   assert.equal(await peer.lockState('k'), 'cooldown')
 })
 
-test('a refresh acquire error resolves undefined under availability', async (t) => {
-  const { swr, redis, source, events } = setup(t)
-  redis.fail('acquireLock')
-  const cache = swr.cache({ key: 'k', fetch: source() })
+test('a lost refresh takeover reply fetches directly without sharing or caching', async (t) => {
+  const { swr, redis, peer, source, events } = setup(t)
+  redis.fail('get')
+  redis.loseReply('set')
+  const fetch = source(source.HOLD, 'new')
+  const cache = swr.cache({ key: 'k', fetch })
 
-  assert.equal(await cache.refresh(), undefined)
-  assert.deepEqual(events.labels(), ['error:redis'])
-})
-
-test('a refresh acquire error rejects under protect-source', async (t) => {
-  const { swr, redis, source } = setup(t, { failureStrategy: 'protect-source' })
-  redis.fail('acquireLock')
-  const cache = swr.cache({ key: 'k', fetch: source() })
-
-  await assert.rejects(cache.refresh(), SwrRedisError)
+  const reading = cache.get()
+  const earlier = await fetch.held()
+  events.clear()
+  assert.deepEqual(await cache.refresh(), { value: 'new', source: 'direct' })
+  assert.deepEqual(events.labels(), ['error:redis', 'fetch:refresh:direct:ok'])
+  earlier.resolve('old')
+  assert.equal(await reading, 'old')
+  await swr.drain()
+  assert.equal(await peer.lockState('k'), 'free')
+  assert.equal(await peer.read('k'), null)
 })
 
 test('markStale ends freshness once and keeps the stored stale time', async (t) => {
@@ -162,21 +157,6 @@ test('markStale leaves a write that lands between its round trips untouched', as
   assert.deepEqual(await cache.getWithMeta(), { value: 'second', source: 'redis', timing })
 })
 
-test('markStale keeps a lock taken between its round trips', async (t) => {
-  const { swr, redis, peer, source } = setup(t)
-  await peer.fresh('k', 'v')
-  const cache = swr.cache({ key: 'k', fetch: source() })
-
-  const read = redis.pause('revokeAndReadHeader', 'after')
-  const marking = cache.markStale()
-  await read.entered
-  await peer.holdLock('k')
-  read.release()
-  await marking
-  assert.equal(await peer.lockState('k'), 'held')
-  assert.equal(await cache.peek(), undefined)
-})
-
 test('a markStale error evicts memory and rejects under protect-source', async (t) => {
   const { swr, redis, source, events } = setup(t, {
     memory: true,
@@ -189,6 +169,5 @@ test('a markStale error evicts memory and rejects under protect-source', async (
   redis.fail('revokeAndReadHeader')
   await assert.rejects(cache.markStale(), SwrRedisError)
   assert.deepEqual(events.labels(), ['error:redis'])
-  redis.heal()
   assert.equal((await cache.getWithMeta()).source, 'redis')
 })

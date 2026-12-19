@@ -60,10 +60,10 @@ in the cache and other callers can still read it.
   a single stalled Redis command, set a
   [Redis command timeout](/swr-redis/configuration/#set-redis-command-timeouts).
 - **A failed fetch pauses fetching for that key.** After a fetch fails or times
-  out, no process fetches the key again for `failureCooldown`, which is 1
-  second by default. A failing source then sees about one attempt per key per
-  cooldown. Set it to `0` to disable the pause. `set` and `invalidate` end it
-  early.
+  out, no `get` call in any process fetches the key again for
+  `failureCooldown`, which is 1 second by default. A failing source then sees
+  about one attempt per key per cooldown. Set it to `0` to disable the pause.
+  `set`, `invalidate`, and `markStale` end it early, and `refresh` ignores it.
 
 ## Background refresh lifecycle
 
@@ -108,9 +108,9 @@ errors do not. If a fresh memory copy exists, the cache serves it and emits an
 `error` event instead.
 
 - **`'availability'`**, the default, fetches from your source without caching
-  the result. Concurrent callers for the same key on one cache share that
-  fetch, which stops when every caller has stopped waiting. Failed `set` and
-  `invalidate` calls resolve.
+  the result. Concurrent `get` calls for the same key on one cache share that
+  fetch, which stops when every caller has stopped waiting. Each `refresh` call
+  makes its own fetch. Failed `set` and `invalidate` calls resolve.
 - **`'protect-source'`** rejects with
   [`SwrRedisError`](/swr-redis/observability/#errors), including when `set` or
   `invalidate` fails.

@@ -42,6 +42,11 @@ ownership, so a fetch already in flight can't commit older data or leave a
 cooldown behind. Batch secondaries are plain `SET`s and can overwrite a
 concurrent explicit write to their key, since only the primary is guarded.
 
+`refresh` takes the lock over with a plain `SET` and ignores the cooldown on
+purpose, so its result always comes from a fetch that started after the call.
+Refreshing a key more often than a fetch takes can therefore keep any result
+from being stored.
+
 Each command and script touches only one logical key's data and lock, so
 everything runs on Redis Cluster. That rules out committing a batch in one
 script. The caller waits for secondary writes so a follow-up `get` of a

@@ -16,4 +16,5 @@ export type {
   SwrGetOptions,
   SwrGetResult,
   SwrPeekResult,
+  SwrRefreshResult,
 } from './types.ts'
