@@ -14,6 +14,7 @@ import { bindCacheEmitter, reportRedisFailure, type Emit } from './events.ts'
 import { requireNonEmpty } from './keys.ts'
 import {
   isCooldownMarker,
+  markStale,
   RedisLock,
   setAndClearLock,
   waitSnapshot,
@@ -36,9 +37,11 @@ import type {
   SwrCacheWrite,
   SwrCodec,
   SwrEntryTiming,
+  SwrEvent,
   SwrFetchResult,
   SwrGetOptions,
   SwrGetResult,
+  SwrPeekResult,
 } from './types.ts'
 import { SwrNoCache, SwrWriteBatch } from './wrappers.ts'
 
@@ -57,7 +60,7 @@ interface ReadRequest {
 interface CacheRequest<Context> extends ReadRequest {
   readonly context: Context
   // Key used to coalesce direct fetches. Defaults to `key`.
-  readonly directKey: string
+  readonly directKey?: string
 }
 
 export type ReadResult<T> =
@@ -121,7 +124,11 @@ type WaitResult<T> =
 
 // Result of a tracked refresh; never rejects.
 type RefreshOutcome<T> =
-  { kind: 'ok'; result: SwrGetResult<T> } | { kind: 'failed'; err: unknown; fallback?: Envelope<T> }
+  { kind: 'ok'; result: Fetched<T> } | { kind: 'failed'; err: unknown; fallback?: Envelope<T> }
+
+type Fetched<T> = Extract<SwrGetResult<T>, { source: 'fetch' }>
+
+type FetchTrigger = Extract<SwrEvent, { type: 'fetch' }>['trigger']
 
 export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Context> {
   private readonly client: ClientInternals
@@ -167,39 +174,50 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
   }
 
   // Read memory, then Redis, without acting on the result.
-  async readEntry(key: string, options: SwrGetOptions | undefined): Promise<ReadResult<T>> {
+  async readEntry(
+    key: string,
+    options: SwrGetOptions | undefined,
+    accept: Accept = 'usable',
+  ): Promise<ReadResult<T>> {
     const staleWaitMs =
       options?.staleWait === undefined
         ? this.options.staleWaitMs
         : resolveStaleWaitMs(options.staleWait)
     options?.signal?.throwIfAborted()
-    const useMemory = this.options.memoryEnabled && options?.memory !== false
 
-    if (useMemory) {
+    if (this.options.memoryEnabled && options?.memory !== false) {
       const hit = this.client.memory.get<T>(key, this.options.memoryMaxTtlMs)
       if (hit) return { memory: hit }
     }
 
-    const { keys, memory } = this.client
+    const { memory } = this.client
+    const req = this.request(key, options, staleWaitMs)
+    const read = await this.readValue(req, accept)
+    if ('entry' in read) return { req, entry: read.entry }
+    // Serve a fresh entry past maxTtl, so an outage doesn't turn into source load or rejections.
+    const kept = req.useMemory && memory.getUnconfirmed<T>(key)
+    if (!kept) return { req, redisError: read.redisError }
+    this.emit?.({ type: 'error', reason: 'redis', key, err: read.redisError })
+    return { memory: kept }
+  }
+
+  private request(
+    key: string,
+    options: Omit<SwrGetOptions, 'staleWait'> | undefined,
+    staleWaitMs = this.options.staleWaitMs,
+  ): ReadRequest {
+    const { keys } = this.client
     const waitUntil = options?.waitUntil ?? this.client.waitUntil
-    const req: ReadRequest = {
+    return {
       key,
       dataKey: keys.data(key),
       lockKey: keys.lock(key),
       signal: options?.signal,
       waitUntil,
-      useMemory,
+      useMemory: this.options.memoryEnabled && options?.memory !== false,
       staleWaitMs,
       canDetach: this.client.options.runtime === 'server' || waitUntil !== undefined,
     }
-
-    const read = await this.readValue(req, 'usable')
-    if ('entry' in read) return { req, entry: read.entry }
-    // Serve a fresh entry past maxTtl, so an outage doesn't turn into source load or rejections.
-    const kept = useMemory && memory.getUnconfirmed<T>(key)
-    if (!kept) return { req, redisError: read.redisError }
-    this.emit?.({ type: 'error', reason: 'redis', key, err: read.redisError })
-    return { memory: kept }
   }
 
   async resolveRead(
@@ -209,7 +227,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
   ): Promise<SwrGetResult<T>> {
     if ('memory' in read) return cached(read.memory, 'memory')
     if ('entry' in read && read.entry?.fresh) return cached(read.entry.envelope, 'redis')
-    const req = { ...read.req, context, directKey: directKey ?? read.req.key }
+    const req = { ...read.req, context, directKey }
     if ('redisError' in read) return this.onRedisError(req, read.redisError)
     if (!read.entry) return this.onColdMiss(req)
     return this.onStaleHit(req, read.entry.envelope)
@@ -230,8 +248,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       await setAndClearLock(redis, keys.lock(key), write)
     } catch (err) {
       memory.settle(pending, 'evict')
-      const redisError = this.reportRedisFailure(key, err)
-      if (redisError) throw redisError
+      this.reportRedisFailure(key, err)
       return
     }
     memory.settle(pending, 'populate')
@@ -243,6 +260,43 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       this.options.failureStrategy,
       this.emit,
     )
+  }
+
+  async peek(context: Context, options?: Pick<SwrGetOptions, 'signal' | 'memory'>) {
+    const read = await this.readEntry(this.options.keyOf(context), options, 'fresh')
+    if ('memory' in read) return cached(read.memory, 'memory')
+    if ('entry' in read) return read.entry && cached(read.entry.envelope, 'redis')
+    this.reportRedisFailure(read.req.key, read.redisError)
+    return undefined
+  }
+
+  // Fetches even over a fresh entry, which readers keep until the commit replaces it.
+  async refresh(context: Context, options?: Omit<SwrGetOptions, 'staleWait'>) {
+    const key = this.options.keyOf(context)
+    const req = { ...this.request(key, options), context }
+    const attempt = await this.tryLock(req)
+    if (attempt.status === 'redis_error') this.reportRedisFailure(key, attempt.err)
+    if (attempt.status !== 'acquired') return undefined
+
+    const done = this.runRefresh(req, attempt.lock, 'refresh')
+    this.client.track(done, req.waitUntil)
+    const outcome = await awaitWithin(done, req.signal)
+    if (outcome.kind === 'failed') throw outcome.err
+    return outcome.result
+  }
+
+  async markStale(context: Context) {
+    const { redis, keys, memory } = this.client
+    const key = this.options.keyOf(context)
+    const pending = memory.beginWrite({ key })
+    try {
+      await markStale(redis, keys.data(key), keys.lock(key))
+    } catch (err) {
+      this.reportRedisFailure(key, err)
+    } finally {
+      // Evicts on failure too, since Redis may have applied the patch.
+      memory.settle(pending, 'evict')
+    }
   }
 
   // The value GET shared by direct reads and waiter polls. The guard opens right before it, so
@@ -436,7 +490,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
   }
 
   private async refreshAsOwner(req: CacheRequest<Context>, lock: RedisLock, stale?: Envelope<T>) {
-    const done = this.runRefresh(req, lock, stale)
+    const done = this.runRefresh(req, lock, stale ? 'stale' : 'miss', stale)
     this.client.track(done, req.waitUntil)
 
     // Leaving via `signal` or `staleWait` detaches the caller; the refresh keeps running.
@@ -456,14 +510,14 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
   private async runRefresh(
     req: CacheRequest<Context>,
     lock: RedisLock,
-    stale: Envelope<T> | undefined,
+    trigger: FetchTrigger,
+    stale?: Envelope<T>,
   ): Promise<RefreshOutcome<T>> {
     const { key } = req
     const renewal = lock.startRenewal(this.options.lockTtlMs, {
       onRenewError: (err) => this.emit?.({ type: 'error', reason: 'redis', key, err }),
       onLockLost: () => this.emit?.({ type: 'error', reason: 'lock_lost', key }),
     })
-    const trigger = stale ? 'stale' : 'miss'
     // Preparing inside the fetch reports codec and validation errors as fetch failures.
     const outcome = await this.startFetch(key, trigger, false, async (signal) => {
       const result = await this.fetch(req.context, {
@@ -495,7 +549,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
   // Reports one fetch event per source call when it settles, whether or not a caller is attached.
   private startFetch<R>(
     key: string,
-    trigger: 'miss' | 'stale',
+    trigger: FetchTrigger,
     direct: boolean,
     run: (signal: AbortSignal) => Promise<R>,
   ) {
@@ -550,14 +604,13 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
   }
 
   private async onRedisError(req: CacheRequest<Context>, err: unknown) {
-    const redisError = this.reportRedisFailure(req.key, err)
-    if (redisError) throw redisError
+    this.reportRedisFailure(req.key, err)
     return this.fetchDirect(req)
   }
 
   private async fetchDirect(req: CacheRequest<Context>) {
     req.signal?.throwIfAborted()
-    const outcome = await this.directFetches.run(req.directKey, req.signal, () =>
+    const outcome = await this.directFetches.run(req.directKey ?? req.key, req.signal, () =>
       this.startFetch(req.key, 'miss', true, async (signal) => {
         const value = await this.fetchUncached(req, signal)
         // A source that ignores the signal can resolve after abort. Skip the codec for that
@@ -595,7 +648,7 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
   }
 
   private reportRedisFailure(key: string, err: unknown) {
-    return reportRedisFailure([{ key, err }], this.options.failureStrategy, this.emit)
+    reportRedisFailure([{ key, err }], this.options.failureStrategy, this.emit)
   }
 
   private prepareCommit(req: CacheRequest<Context>, result: SwrFetchResult<T>): PreparedCommit<T> {
@@ -729,7 +782,7 @@ function isUsable<T>(entry: Envelope<T> | undefined): entry is Envelope<T> {
   return entry !== undefined && Date.now() < entry.timing.expiresAtMs
 }
 
-function cached<T>(entry: Envelope<T>, source: 'memory' | 'redis'): SwrGetResult<T> {
+function cached<T>(entry: Envelope<T>, source: 'memory' | 'redis'): SwrPeekResult<T> {
   return { value: entry.value, source, timing: entry.timing }
 }
 
@@ -739,7 +792,7 @@ function unwrapRefresh<T>(outcome: RefreshOutcome<T>) {
   throw outcome.err
 }
 
-function fetched<T>(value: T, timing?: SwrEntryTiming): SwrGetResult<T> {
+function fetched<T>(value: T, timing?: SwrEntryTiming): Fetched<T> {
   return timing ? { value, source: 'fetch', timing } : { value, source: 'fetch' }
 }
 

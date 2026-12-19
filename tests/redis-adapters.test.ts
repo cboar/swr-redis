@@ -62,7 +62,9 @@ test('toRedisAdapter: a client with getBuffer takes the ioredis path even if it 
     'swrCommitAndRelease',
     'swrCooldownLock',
     'swrExtendLock',
+    'swrPatchHeader',
     'swrReleaseLock',
+    'swrRevokeAndReadHeader',
     'swrSetAndClearLock',
     'swrWaitSnapshot',
   ])

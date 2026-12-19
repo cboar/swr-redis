@@ -1,7 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { COOLDOWN_MARKER, RedisLock, setAndClearLock, waitSnapshot } from '../../src/lock.ts'
+import { readEnvelopeHeader } from '../../src/envelope.ts'
+import {
+  COOLDOWN_MARKER,
+  markStale,
+  RedisLock,
+  setAndClearLock,
+  waitSnapshot,
+} from '../../src/lock.ts'
 import { toRedisAdapter } from '../../src/redis.ts'
+import { encodeEnvelope } from '../helpers/envelope.ts'
 import { lockContract } from '../helpers/lock-contract.ts'
 import { connectNodeRedis, connectRedis, uniquePrefix } from '../helpers/redis.ts'
 
@@ -87,8 +95,19 @@ for (const [label, connect] of compatVariants) {
     assert.equal(await owner.acquire(5000), 'acquired')
     await owner.release()
     assert.equal(await raw.get(owner.key), null)
-    await redis.set('data:compat', payload, 10_000)
-    assert.deepEqual(await redis.get('data:compat'), payload)
+    const now = Date.now()
+    const fresh = encodeEnvelope({
+      value: 'compat',
+      cachedAtMs: now,
+      freshUntilMs: now + 60_000,
+      expiresAtMs: now + 120_000,
+    })
+    await redis.set('data:compat', fresh, 120_000)
+    assert.equal(await owner.acquire(5000), 'acquired')
+    await markStale(redis, 'data:compat', owner.key)
+    assert.equal(await raw.get(owner.key), null)
+    const marked = readEnvelopeHeader((await redis.get('data:compat'))!)!
+    assert.ok(marked.timing.freshUntilMs <= Date.now())
     await redis.unlink(['data:compat'])
     assert.equal(await redis.get('data:compat'), null)
   })

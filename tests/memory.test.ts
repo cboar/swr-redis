@@ -349,11 +349,11 @@ test('set() during a slow fetch wins and the fetch evicts', async (t) => {
   const fetch = source(source.HOLD)
   const cache = swr.cache({ key: 'k', fetch })
 
-  const slow = cache.get()
+  const slow = cache.getWithMeta()
   const call = await fetch.held()
   await cache.set(undefined, 'manual')
   call.resolve('fetched')
-  assert.equal(await slow, 'fetched')
+  assert.deepEqual(await slow, { value: 'fetched', source: 'fetch' })
   assert.deepEqual(events.labels(), ['fetch:miss:ok', 'error:lock_lost', 'get:fetch'])
   assert.deepEqual(await valueAndSource(cache.getWithMeta()), {
     value: 'manual',

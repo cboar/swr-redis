@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { ENVELOPE_HEADER_SIZE } from '../src/envelope.ts'
 import { COOLDOWN_MARKER, SCRIPTS, type AcquireOutcome, type Script } from '../src/lock.ts'
 import type { RedisAdapter, SwrIoredisClient, SwrNodeRedisClient } from '../src/redis.ts'
 
@@ -228,6 +229,31 @@ export class FakeRedis {
     return [header, lock ? lock.value : null]
   }
 
+  async swrRevokeAndReadHeader(dataKey: string, lockKey: string): Promise<Buffer> {
+    this.evalCallCount++
+    this.removeKeys(lockKey)
+    return this.readHeader(dataKey)
+  }
+
+  async swrPatchHeader(dataKey: string, expected: Buffer, header: Buffer, ttlMs: number) {
+    this.evalCallCount++
+    const entry = this.cleanExpired(dataKey)
+    if (!entry || !this.readHeader(dataKey).equals(expected)) return
+    if (header.length === 0) {
+      this.removeKeys(dataKey)
+      return
+    }
+    // Builds a new Buffer, since readers may still hold the old one.
+    entry.value = Buffer.concat([header, entry.value.subarray(header.length)])
+    const now = this.getTime()
+    if (entry.expiresAt !== null && entry.expiresAt - now > ttlMs) entry.expiresAt = now + ttlMs
+  }
+
+  private readHeader(dataKey: string) {
+    const entry = this.cleanExpired(dataKey)
+    return entry ? Buffer.from(entry.value.subarray(0, ENVELOPE_HEADER_SIZE)) : Buffer.alloc(0)
+  }
+
   // The library's view of this fake. Script methods are looked up on every call because tests
   // patch them.
   adapter(): RedisAdapter {
@@ -247,6 +273,9 @@ export class FakeRedis {
         this.swrSetAndClearLock(data, lock, value, Number(ms)),
       [SCRIPTS.waitSnapshot.name]: ([data, lock], [last]) =>
         this.swrWaitSnapshot(data, lock, Number(last)),
+      [SCRIPTS.revokeAndReadHeader.name]: ([data, lock]) => this.swrRevokeAndReadHeader(data, lock),
+      [SCRIPTS.patchHeader.name]: ([data], [expected, header, ms]) =>
+        this.swrPatchHeader(data, expected, header, Number(ms)),
     }
     return {
       get: (key) => this.getBuffer(key),

@@ -238,6 +238,13 @@ export interface SwrEntryTiming {
   readonly expiresAtMs: number
 }
 
+/** A cached value that `peek()` found, from the memory cache or Redis. */
+export interface SwrPeekResult<T> {
+  readonly value: T
+  readonly source: 'memory' | 'redis'
+  readonly timing: SwrEntryTiming
+}
+
 /**
  * The value `getWithMeta()` returns, with `source` saying where it came from:
  * - `'memory'`: The memory cache.
@@ -248,7 +255,7 @@ export interface SwrEntryTiming {
  *   cache. Nothing was written to Redis or memory.
  */
 export type SwrGetResult<T> =
-  | { readonly value: T; readonly source: 'memory' | 'redis'; readonly timing: SwrEntryTiming }
+  | SwrPeekResult<T>
   | {
       readonly value: T
       readonly source: 'fetch'
@@ -268,6 +275,25 @@ export interface SwrCache<T = unknown, Context = void> {
    */
   set: (context: Context, value: T) => Promise<void>
   invalidate: (context: Context) => Promise<void>
+  /** Returns the cached value only while it is fresh, without calling `fetch`. */
+  peek: (
+    context: Context,
+    options?: Pick<SwrGetOptions, 'signal' | 'memory'>,
+  ) => Promise<SwrPeekResult<T> | undefined>
+  /**
+   * Calls `fetch` now while readers keep the current value. Resolves with `undefined` without
+   * fetching if another caller is already fetching this key or a recent fetch failed. The result
+   * includes `timing` only if Redis confirmed the write.
+   */
+  refresh: (
+    context: Context,
+    options?: Omit<SwrGetOptions, 'staleWait'>,
+  ) => Promise<Extract<SwrGetResult<T>, { source: 'fetch' }> | undefined>
+  /**
+   * Marks the cached value stale, so the next `get` refreshes it and can serve the old value
+   * meanwhile. A `fetch` that is already running for this key won't store its result.
+   */
+  markStale: (context: Context) => Promise<void>
   key: (context: Context) => string
 }
 
@@ -293,8 +319,9 @@ export interface SwrClient {
  * `default` branch.
  * - `get`: Sent once per `get` or `getWithMeta` call with its outcome and total duration.
  * - `fetch`: Sent when a `fetch` call settles, even if no caller is still waiting. `trigger` is
- *   `'stale'` when a stale value was available, and `direct` marks an uncached fetch after a Redis
- *   failure. `durationMs` includes encoding, and encoding or validation errors count as failures.
+ *   `'stale'` when a stale value was available, `'refresh'` for a `refresh` call, and `'miss'`
+ *   otherwise. `direct` marks an uncached fetch after a Redis failure. `durationMs` includes
+ *   encoding, and encoding or validation errors count as failures.
  * - `error`: Sent for each cache failure, even when the cache recovered. A failed call can report
  *   the same error here and on its `get` event.
  */
@@ -307,11 +334,17 @@ export type SwrEvent = { cache?: string; key: string } & (
       stale: boolean
     }
   | { type: 'get'; durationMs: number; ok: false; err: unknown }
-  | { type: 'fetch'; durationMs: number; trigger: 'miss' | 'stale'; direct: boolean; ok: true }
   | {
       type: 'fetch'
       durationMs: number
-      trigger: 'miss' | 'stale'
+      trigger: 'miss' | 'stale' | 'refresh'
+      direct: boolean
+      ok: true
+    }
+  | {
+      type: 'fetch'
+      durationMs: number
+      trigger: 'miss' | 'stale' | 'refresh'
       direct: boolean
       ok: false
       err: unknown

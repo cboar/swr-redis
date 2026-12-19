@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { COOLDOWN_MARKER, RedisLock, setAndClearLock } from '../../src/lock.ts'
+import { ENVELOPE_HEADER_SIZE, readEnvelopeHeader } from '../../src/envelope.ts'
+import { COOLDOWN_MARKER, markStale, RedisLock, SCRIPTS, setAndClearLock } from '../../src/lock.ts'
 import type { RedisAdapter } from '../../src/redis.ts'
+import { encodeEnvelope } from './envelope.ts'
 
 // Direct key access for assertions and setup, outside the adapter under test.
 interface RawRedis {
@@ -227,6 +229,81 @@ export function lockContract<Raw extends RawRedis>(
       assert.equal(await new RedisLock(redis, 'lock:{k1}').acquire(5000), 'acquired')
     },
   )
+
+  contract('markStale: a miss revokes the lock without creating data', async (redis, raw) => {
+    await new RedisLock(redis, 'lock:{ms1}').acquire(5000)
+
+    await markStale(redis, 'data:{ms1}', 'lock:{ms1}')
+    assert.equal(await raw.get('lock:{ms1}'), null)
+    assert.equal(await raw.get('data:{ms1}'), null)
+  })
+
+  contract(
+    'markStale: a fresh entry turns stale and keeps its payload and stale time',
+    async (redis) => {
+      // This entry has a 300 s ttl and 60 s stale time and is marked at age 100 s.
+      const now = Date.now()
+      const entry = entryAt(now - 100_000, 300_000, 60_000)
+      await redis.set('data:{ms2}', entry, 260_000)
+
+      await markStale(redis, 'data:{ms2}', 'lock:{ms2}')
+      const marked = (await redis.get('data:{ms2}'))!
+      const { timing } = readEnvelopeHeader(marked)!
+      assert.ok(timing.freshUntilMs >= now && timing.freshUntilMs <= Date.now())
+      assert.equal(timing.expiresAtMs, timing.freshUntilMs + 60_000)
+      assert.equal(timing.cachedAtMs, now - 100_000)
+      assert.deepEqual(marked.subarray(0, 8), entry.subarray(0, 8))
+      assert.deepEqual(marked.subarray(24), entry.subarray(24))
+    },
+  )
+
+  contract(
+    'markStale: cuts the Redis TTL to the stale time but never extends it',
+    async (redis, raw) => {
+      await redis.set('data:{ms3}', entryAt(Date.now(), 300_000, 60_000), 360_000)
+      await redis.set('data:{ms4}', entryAt(Date.now(), 300_000, 60_000), 30_000)
+
+      await markStale(redis, 'data:{ms3}', 'lock:{ms3}')
+      await markStale(redis, 'data:{ms4}', 'lock:{ms4}')
+      await assertTtl(raw, 'data:{ms3}', 60_000)
+      await assertTtl(raw, 'data:{ms4}', 30_000)
+    },
+  )
+
+  contract('markStale: removes an entry with no stale time', async (redis, raw) => {
+    await redis.set('data:{ms5}', entryAt(Date.now(), 300_000, 0), 300_000)
+
+    await markStale(redis, 'data:{ms5}', 'lock:{ms5}')
+    assert.equal(await raw.get('data:{ms5}'), null)
+  })
+
+  contract(
+    'PATCH_HEADER_SCRIPT: leaves an entry whose header changed untouched',
+    async (redis, raw) => {
+      const now = Date.now()
+      const entry = entryAt(now, 300_000, 60_000)
+      await redis.set('data:{ms6}', entry, 360_000)
+      const read = entryAt(now - 1, 300_000, 60_000).subarray(0, ENVELOPE_HEADER_SIZE)
+
+      await redis.run(
+        SCRIPTS.patchHeader,
+        ['data:{ms6}'],
+        [read, Buffer.alloc(ENVELOPE_HEADER_SIZE), '1000'],
+      )
+      assert.deepEqual(await redis.get('data:{ms6}'), entry)
+      await assertTtl(raw, 'data:{ms6}', 360_000)
+    },
+  )
+}
+
+function entryAt(cachedAtMs: number, ttlMs: number, staleMs: number) {
+  const freshUntilMs = cachedAtMs + ttlMs
+  return encodeEnvelope({
+    value: 'x'.repeat(300),
+    cachedAtMs,
+    freshUntilMs,
+    expiresAtMs: freshUntilMs + staleMs,
+  })
 }
 
 async function assertTtl(raw: RawRedis, key: string, expected: number) {

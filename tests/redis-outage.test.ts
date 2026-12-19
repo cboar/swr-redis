@@ -138,7 +138,7 @@ for (const { name, fault } of [
     await cache.set('sec', 'sec-old')
     redis[fault]('commitAndRelease')
 
-    assert.equal(await cache.get('p'), 'p-new')
+    assert.deepEqual(await cache.getWithMeta('p'), { value: 'p-new', source: 'fetch' })
     assert.equal(redis.calls('set'), 0)
     assert.deepEqual(await valueAndSource(cache.getWithMeta('sec')), {
       value: 'sec-old',

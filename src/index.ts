@@ -15,4 +15,5 @@ export type {
   SwrGenericCodec,
   SwrGetOptions,
   SwrGetResult,
+  SwrPeekResult,
 } from './types.ts'
