@@ -45,8 +45,8 @@ fetch, or a direct fetch after a Redis failure.
 
 `timing` contains three Unix timestamps in milliseconds. `cachedAtMs` records
 when the cache stored the value, `freshUntilMs` marks when it becomes stale,
-and `expiresAtMs` marks when it expires. `timing` is missing if the value was
-not cached in Redis.
+and `expiresAtMs` marks when it expires. `timing` is missing if the write to
+Redis failed or was skipped.
 
 ## `peek()`: read without fetching
 
@@ -112,7 +112,9 @@ const result = await userCache.refresh('u_123')
 [`waitUntil`](/swr-redis/stale-and-failures/#background-refresh-lifecycle).
 
 If another caller is already fetching the key, or the cache is waiting to retry
-after a failed fetch, `refresh` returns `undefined` without fetching.
+after a failed fetch, `refresh` returns `undefined` without fetching. It also
+returns `undefined` if Redis fails before the fetch under the default
+`failureStrategy`.
 **Use `invalidate` when readers must not see the old value.** If `refresh`
 returns `undefined`, a fetch that started before your change can still cache
 the old value.

@@ -20,8 +20,8 @@ import type {
 import { SwrNoCache, SwrWriteBatch } from '../wrappers.ts'
 
 /**
- * Items returned by `fetch`. Fewer than `limit` items ends the list. Items past `limit` are dropped
- * and mean more items follow.
+ * Items returned by `fetch`. If you return fewer than `limit` items, the cache treats the list as
+ * finished. If you return more, the cache keeps the first `limit` and assumes the list continues.
  */
 export type SwrPageData<TItem> =
   | TItem[]
@@ -29,9 +29,9 @@ export type SwrPageData<TItem> =
       items: TItem[]
       total?: number
       /**
-       * Whether more items follow `items`. Only needed when you return exactly `limit` items, where
-       * `false` marks the end of the list. Ignored otherwise. To detect the end, load `limit + 1`
-       * items and return `{ items: results, hasMore: results.length > limit }`.
+       * If you return exactly `limit` items, the cache assumes the list continues. Set
+       * `hasMore: false` if it ends there. To detect the end, load `limit + 1` items and return
+       * `{ items: results, hasMore: results.length > limit }`.
        */
       hasMore?: boolean
     }
@@ -45,13 +45,16 @@ export interface SwrPaginatedResult<TItem> {
   items: TItem[]
   total?: number
   /**
-   * True when more items may follow `items`. Stays `true` when the list fills the fetched range
-   * and `fetch` omits `hasMore: false`. The next read then caches an empty end page.
+   * True when more items may follow. If `fetch` returns exactly `limit` items without
+   * `hasMore: false`, this can be `true` at the end of the list.
    */
   hasMore: boolean
 }
 
-/** Input passed to the `ttl` callback, called once per fetch for every page it writes. */
+/**
+ * Input passed to the `ttl` callback. The callback runs once per cached fetch, and its result
+ * applies to every page that fetch writes.
+ */
 export interface SwrPageTtlInput<TItem, Query = void> {
   query: Query
   /** Fetched range, including prefetch. */
@@ -59,13 +62,16 @@ export interface SwrPageTtlInput<TItem, Query = void> {
   /** Fetched items, capped at `range.limit`. */
   items: TItem[]
   total?: number
-  /** True when more items follow the fetched range. */
+  /** True when more items may follow the fetched range. */
   hasMore: boolean
 }
 
-/** Input passed to the `stale` callback, called once per fetch for every page it writes. */
+/**
+ * Input passed to the `stale` callback. The callback runs once per cached fetch, and its result
+ * applies to every page that fetch writes.
+ */
 export interface SwrPageStaleInput<TItem, Query = void> extends SwrPageTtlInput<TItem, Query> {
-  /** The resolved fresh lifetime in seconds. */
+  /** How long these pages stay fresh, in seconds. */
   ttl: number
 }
 
@@ -73,30 +79,33 @@ export interface SwrPaginatedCacheOptions<TItem, Query = void> extends Omit<
   SwrCacheOptions,
   'key' | 'fetch' | 'ttl' | 'stale' | 'codec'
 > {
-  /** Base key for the query. Each page is cached under a key derived from it. */
+  /** Returns the base cache key for a query. Include every filter and sort option. */
   key: (query: Query) => string
   /**
    * Loads up to `limit` items starting at `offset`. Both are multiples of `pageSize`, covering
-   * whole pages plus any `prefetchPages`, so the range can exceed the requested window. Wrap the
-   * result in `SwrNoCache` to skip caching.
+   * whole pages plus any `prefetchPages`, so this range can be larger than the range passed to
+   * `get`. Wrap the result in `SwrNoCache` to skip caching.
    */
   fetch: (
     query: Query,
     range: SwrPageRange,
     meta: { signal: AbortSignal },
   ) => Promise<SwrPageData<TItem> | SwrNoCache<SwrPageData<TItem>>>
-  /** Items per cached page. */
+  /**
+   * Sets how many items each cached page holds. Changing it uses new cache keys, so pages cached at
+   * the old size are not reused.
+   */
   pageSize: number
   /** Extra pages fetched past the requested range on every cached fetch. Default: `0`. */
   prefetchPages?: number
   /**
-   * Fresh lifetime in seconds, or a callback called once per fetch for every page it writes.
+   * How long pages stay fresh, in seconds, or a callback that runs once per cached fetch.
    * Default: client `ttl`.
    */
   ttl?: number | ((input: SwrPageTtlInput<NoInfer<TItem>, NoInfer<Query>>) => number)
   /**
-   * Stale window in seconds after `ttl`, or a callback called once per fetch for every page it
-   * writes. Default: client `stale`.
+   * How long pages can be served stale after `ttl`, in seconds, or a callback that runs once per
+   * cached fetch. Default: client `stale`.
    */
   stale?: number | ((input: SwrPageStaleInput<NoInfer<TItem>, NoInfer<Query>>) => number)
   /** Codec for cached pages. Default: client `codec`. */
@@ -128,7 +137,7 @@ interface PageContext<TItem> {
   load: (meta: LoadMeta) => Promise<SwrFetchResult<StoredPage<TItem>>>
 }
 
-/** Caches an offset-paginated query as fixed-size pages and serves any window across them. */
+/** Caches an offset-paginated query as fixed-size pages and serves any range across them. */
 export function createSwrPaginatedCache<TItem, Query = void>(
   swr: SwrClient,
   options: SwrPaginatedCacheOptions<TItem, Query>,

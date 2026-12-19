@@ -58,8 +58,8 @@ The other [cache options](/swr-redis/configuration/#options), such as `name`,
 `memory`, `failureStrategy`, `fetchTimeout`, and `staleWait`, work the same way
 as on `swr.cache`.
 
-A `ttl` or `stale` callback runs once per fetch and sets the lifetime of every
-page that fetch writes. It receives `{ query, range, items, total, hasMore }`
+A `ttl` or `stale` callback runs once per cached fetch and sets the lifetime of
+every page that fetch writes. It receives `{ query, range, items, total, hasMore }`
 for the fetched range, and `stale` also receives the resolved `ttl`. For
 example, cache empty results for less time:
 

@@ -9,6 +9,7 @@ const FORMAT = {
   mapsAsObjects: false,
 } as const
 
+/** Stores values with `msgpackr`, keeping types such as `Date`, `Map`, `Set` and `bigint`. */
 export function msgpackrCodec(): SwrGenericCodec {
   // copyBuffers copies decoded binary fields so they don't hold onto the input buffer.
   const packr = new Packr({ ...FORMAT, copyBuffers: true })

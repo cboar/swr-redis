@@ -46,10 +46,9 @@ export interface SwrSharedOptions {
    * What the cache does when Redis fails and it has no stale value or fresh memory copy to serve.
    * Both strategies serve one of those when available, even a memory copy past `memory.maxTtl`, and
    * report each Redis failure as an `error` event. Default: `'availability'`.
-   * - `'availability'`: The cache calls `fetch` without caching the result, sharing one call per
-   *   key within this cache. Failed `set` and invalidation calls resolve.
-   * - `'protect-source'`: The call rejects instead of fetching. Failed `set` and invalidation calls
-   *   reject too.
+   * - `'availability'`: `get` calls `fetch` without caching the result, sharing one call per key
+   *   within this cache. Other methods resolve, and `peek` and `refresh` resolve with `undefined`.
+   * - `'protect-source'`: Calls reject with `SwrRedisError` without calling `fetch`.
    */
   failureStrategy?: 'availability' | 'protect-source'
   /**
@@ -88,13 +87,13 @@ export interface SwrSharedOptions {
    */
   lockTtl?: number
   /**
-   * How often a caller waiting for another caller's fetch checks Redis, in seconds. Each delay is
-   * randomly lengthened by up to 30%. Default: `0.08`.
+   * How often a caller waiting for another caller's fetch checks Redis, in seconds. Default:
+   * `0.08`.
    */
   pollInterval?: number
   /**
-   * Return `true` for fetch errors that should reject instead of serving a stale value. It only
-   * affects callers still waiting for the refresh.
+   * Return `true` for fetch errors that should reject instead of serving a stale value. It applies
+   * only to the caller that started the refresh, while that caller is still waiting.
    */
   isFatal?: (err: unknown) => boolean
 }
@@ -136,9 +135,9 @@ export interface SwrClientOptions extends SwrSharedOptions {
   codec: SwrGenericCodec
   /**
    * Whether callers get values passed through the codec or the fetched objects themselves. It is
-   * set per client because its caches share one memory cache. Default: `'decoded'`.
-   * - `'decoded'`: Fetches, memory hits and Redis hits return the same types. Memory hits share one
-   *   object.
+   * set per client because its caches share one memory cache. In both modes, memory hits share one
+   * object. Default: `'decoded'`.
+   * - `'decoded'`: Fetches, memory hits and Redis hits return the same types.
    * - `'original'`: Fetches return the fetched object itself, which is faster, but a value read
    *   from Redis can have different types.
    */
@@ -155,13 +154,17 @@ export interface SwrClientOptions extends SwrSharedOptions {
 
 export interface SwrGetOptions {
   /**
-   * Cancels this call, which rejects with `signal.reason`. A fetch shared with other callers keeps
-   * running. Pass `AbortSignal.timeout(ms)` for a request deadline.
+   * Cancels this call, which rejects with `signal.reason`. Unless Redis failed, a fetch it started
+   * keeps running and can still cache its result. Cancellation waits for a running Redis command,
+   * so also set a command timeout on your Redis client.
    */
   signal?: AbortSignal
   /** Overrides `staleWait` (in seconds) for this call. */
   staleWait?: number
-  /** Skip memory cache reads and writes for this call. */
+  /**
+   * Skips reading from and storing in memory for this call. A value it writes removes any older
+   * copy from memory.
+   */
   memory?: false
   /**
    * A keep-alive hook for a refresh started by this call, such as Cloudflare `ctx.waitUntil`. It
@@ -177,7 +180,7 @@ export interface SwrFetchMeta<Context = void> {
    * aborts once every caller waiting for it has cancelled. It is not a caller's `signal`.
    */
   signal: AbortSignal
-  /** `'skip'` means the result will not be cached, because Redis failed. Otherwise `'attempt'`. */
+  /** Set to `'skip'` when Redis failed and the result won't be cached, or `'attempt'` otherwise. */
   cacheWrite: 'attempt' | 'skip'
 }
 
@@ -223,7 +226,7 @@ export interface SwrCacheOptions<
   ttl?: SwrTtlOption<NoInfer<T>, NoInfer<Context>>
   /** How long values can be served stale, in seconds, or a callback. Default: client `stale`. */
   stale?: SwrStaleOption<NoInfer<T>, NoInfer<Context>>
-  /** `false` skips memory for this cache, and `maxTtl` overrides the client's for its reads. */
+  /** Pass `false` to skip memory for this cache, or set `maxTtl` to override the client's. */
   memory?: false | { maxTtl?: number }
   /** A label reported as `event.cache`. Use a fixed name, not one that varies by key. */
   name?: string
@@ -259,7 +262,7 @@ export type SwrGetResult<T> =
   | {
       readonly value: T
       readonly source: 'fetch'
-      /** Missing if the value was not cached in Redis, such as for `SwrNoCache` or a failed write. */
+      /** Missing if the write to Redis failed or was skipped, such as for `SwrNoCache`. */
       readonly timing?: SwrEntryTiming
     }
   | { readonly value: T; readonly source: 'direct'; readonly timing?: undefined }
@@ -274,6 +277,10 @@ export interface SwrCache<T = unknown, Context = void> {
    * `'protect-source'`.
    */
   set: (context: Context, value: T) => Promise<void>
+  /**
+   * Removes the value from Redis and this client's memory. A `fetch` already running for this key
+   * won't store its result.
+   */
   invalidate: (context: Context) => Promise<void>
   /** Returns the cached value only while it is fresh, without calling `fetch`. */
   peek: (
@@ -282,8 +289,9 @@ export interface SwrCache<T = unknown, Context = void> {
   ) => Promise<SwrPeekResult<T> | undefined>
   /**
    * Calls `fetch` now while readers keep the current value. Resolves with `undefined` without
-   * fetching if another caller is already fetching this key or a recent fetch failed. The result
-   * has no `timing` if the value was not cached in Redis.
+   * fetching if another caller is already fetching this key, a recent fetch failed, or Redis fails
+   * before the fetch under `'availability'`. The result has no `timing` if the write to Redis
+   * failed or was skipped.
    */
   refresh: (
     context: Context,
@@ -294,6 +302,7 @@ export interface SwrCache<T = unknown, Context = void> {
    * meanwhile. A `fetch` that is already running for this key won't store its result.
    */
   markStale: (context: Context) => Promise<void>
+  /** Returns the cache key for `context`, for use with `invalidateKeys` or `SwrWriteBatch`. */
   key: (context: Context) => string
 }
 
@@ -308,7 +317,10 @@ export interface SwrClient {
     // Explicit type arguments describe the cached value, allowing SwrNoCache and SwrWriteBatch in fetch.
     <T = unknown, Context = void>(options: SwrCacheOptions<T, Context>): SwrCache<T, Context>
   }
-  /** Removes these cache keys from memory and Redis, along with their Redis locks. */
+  /**
+   * Removes these keys from Redis and this client's memory. A `fetch` already running for one of
+   * them won't store its result.
+   */
   invalidateKeys: (keys: readonly string[]) => Promise<void>
   /** Call before shutdown to wait for this client's background refreshes and Redis cleanup. */
   drain: () => Promise<void>
@@ -322,8 +334,9 @@ export interface SwrClient {
  *   `'stale'` when a stale value was available, `'refresh'` for a `refresh` call, and `'miss'`
  *   otherwise. `direct` marks an uncached fetch after a Redis failure. `durationMs` includes
  *   encoding, and encoding or validation errors count as failures.
- * - `error`: Sent for each cache failure, even when the cache recovered. A failed call can report
- *   the same error here and on its `get` event.
+ * - `error`: Sent when a Redis command fails, a stored value can't be read, or a fetch's result
+ *   isn't cached because its lock was lost, even if the caller still gets a value. A failed call
+ *   can report the same error here and on its `get` event.
  */
 export type SwrEvent = { cache?: string; key: string } & (
   | {

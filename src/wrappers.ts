@@ -10,7 +10,10 @@ export class SwrNoCache<T> {
   }
 }
 
-/** Return from `fetch` to override write options or write secondary keys after `primary` commits. */
+/**
+ * Return from `fetch` to set `ttl` or `stale` for this value, or to cache extra values under other
+ * keys after it is stored.
+ */
 export class SwrWriteBatch<T> {
   declare private readonly _brand: void
   readonly primary: T

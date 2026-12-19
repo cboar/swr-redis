@@ -1,4 +1,7 @@
-/** Base class for errors thrown by `swr-redis`. Of these, only `SwrValidationError` is always fatal when thrown from `fetch`. */
+/**
+ * Base class for errors thrown by `swr-redis`. A `SwrValidationError` thrown from `fetch` is
+ * treated as if `isFatal` returned `true`.
+ */
 export class SwrCacheError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options)
@@ -12,11 +15,14 @@ export function isFatalError(err: unknown, customIsFatal?: (err: unknown) => boo
   return customIsFatal?.(err) ?? false
 }
 
-/** Thrown when the waiting limit (`'wait'`) or `fetchTimeout` (`'fetch'`) expires with no usable stale value to serve. */
+/**
+ * Thrown when a fetch, or a wait for another caller's fetch, exceeds `fetchTimeout` and no stale
+ * value is available.
+ */
 export class SwrTimeoutError extends SwrCacheError {
   readonly key: string
   readonly elapsedMs: number
-  /** The deadline that expired: the waiting limit (`'wait'`) or `fetchTimeout` (`'fetch'`). */
+  /** Whether this call timed out waiting for another caller's fetch or running its own fetch. */
   readonly phase: 'wait' | 'fetch'
 
   constructor(key: string, elapsedMs: number, phase: 'wait' | 'fetch') {
@@ -28,7 +34,10 @@ export class SwrTimeoutError extends SwrCacheError {
   }
 }
 
-/** Thrown under `'protect-source'` when Redis fails before a fetch with no stale value to serve, or during `set`, `invalidate`, or `invalidateKeys`. */
+/**
+ * Thrown under `'protect-source'` when a Redis command fails, unless a cached value can be served
+ * or this call's fetch has already started.
+ */
 export class SwrRedisError extends SwrCacheError {
   readonly key: string
   readonly keys: readonly string[]
