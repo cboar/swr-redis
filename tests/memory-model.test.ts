@@ -5,7 +5,7 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { SwrCacheImpl } from '../src/cache.ts'
+import { createCache } from '../src/cache.ts'
 import { createClientInternals, type ClientInternals } from '../src/client.ts'
 import type { Envelope } from '../src/envelope.ts'
 import { createEventEmitter } from '../src/events.ts'
@@ -214,7 +214,7 @@ async function runOnce(
         stats.readPopulations++
       }
     }
-    // Only readEntry's Redis-error branch calls it, and it serves whatever comes back.
+    // Only store.read's Redis-error branch calls it, and it serves whatever comes back.
     const getUnconfirmed = memory.getUnconfirmed.bind(memory)
     memory.getUnconfirmed = <T>(key: string) => {
       const kept = getUnconfirmed<T>(key)
@@ -273,16 +273,16 @@ async function runOnce(
       return `${label}#${++unique}`
     }
     return Object.assign(proc, {
-      shared: new SwrCacheImpl<string, string>(proc.internals, {
+      shared: createCache<string, string>(proc.internals, {
         key: (k) => k,
         fetch: (k) => fetchValue(`${name}-${k}-f`),
       }),
-      optOut: new SwrCacheImpl<string, string>(proc.internals, {
+      optOut: createCache<string, string>(proc.internals, {
         key: (k) => k,
         memory: false,
         fetch: (k) => fetchValue(`${name}-${k}-of`),
       }),
-      batch: new SwrCacheImpl<string>(proc.internals, {
+      batch: createCache<string>(proc.internals, {
         key: () => 'k1',
         fetch: async () => {
           await gate()

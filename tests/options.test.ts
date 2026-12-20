@@ -205,6 +205,8 @@ test('invalid pagination options are rejected', (t) => {
   for (const [fragment, invalid] of [
     ['pageSize', { pageSize: 1.5 }],
     ['prefetchPages', { prefetchPages: -1 }],
+    ['ttl', { ttl: -1 }],
+    ['stale', { stale: -1 }],
   ] as const) {
     assert.throws(
       () => createSwrPaginatedCache(swr, { ...options, ...invalid }),

@@ -24,7 +24,7 @@ export const POLL_JITTER = 0.3
 
 export type ResolvedClientOptions = ReturnType<typeof resolveClientOptions>
 
-export type ResolvedCacheOptions<T, Context> = ReturnType<typeof resolveCacheOptions<T, Context>>
+export type ResolvedEngineOptions<T> = ReturnType<typeof resolveEngineOptions<T>>
 
 export type ResolvedCompression = ReturnType<typeof resolveCompression>
 
@@ -40,9 +40,11 @@ export function resolveClientOptions(
     ...shared
   } = options
   requireNonEmpty(prefix, 'prefix')
-  validateFields(shared)
+  const stale = numeric(shared.stale)
+  validateLifetimeFields(shared.ttl, stale)
+  validateEngineFields(shared)
   // A cache may still override these fields, so only check what the client sets.
-  toRedisTtlMs((shared.ttl ?? 0) + (numeric(shared.stale) ?? 0))
+  toRedisTtlMs((shared.ttl ?? 0) + (stale ?? 0))
   return {
     prefix,
     runtime,
@@ -59,20 +61,24 @@ export function resolveCacheOptions<T, Context>(
   client: ResolvedClientOptions,
   cache: SwrCacheOptions<T, Context>,
 ) {
+  return {
+    ...resolveEngineOptions<T>(client, cache),
+    ...resolveLifetimeOptions(client, cache),
+    keyOf: resolveKey(cache.key),
+  }
+}
+
+export function resolveEngineOptions<T>(
+  client: ResolvedClientOptions,
+  cache: Omit<SwrCacheOptions<T, unknown>, 'key' | 'fetch' | 'ttl' | 'stale'>,
+) {
   if (cache.name !== undefined) requireNonEmpty(cache.name, 'name')
-  validateFields({ ...cache, ttl: numeric(cache.ttl), stale: numeric(cache.stale) })
+  validateEngineFields(cache)
   const { maxTtl } = cache.memory || {}
   validateMaxTtl(maxTtl)
   const { shared } = client
-  const ttl = cache.ttl ?? shared.ttl ?? DEFAULTS.ttl
-  const stale = cache.stale ?? shared.stale ?? DEFAULTS.stale
-  // A callback counts as 0: either numeric part alone can already exceed the limit.
-  toRedisTtlMs((numeric(ttl) ?? 0) + (numeric(stale) ?? 0))
-
   return {
-    keyOf: resolveKey(cache.key),
-    ttl,
-    stale,
+    name: cache.name,
     failureStrategy: cache.failureStrategy ?? client.failureStrategy,
     // Also caps how long a caller waits behind another fetch.
     fetchTimeoutMs: toMs(cache.fetchTimeout ?? shared.fetchTimeout ?? DEFAULTS.fetchTimeout),
@@ -88,6 +94,18 @@ export function resolveCacheOptions<T, Context>(
     memoryEnabled: client.memory !== undefined && cache.memory !== false,
     memoryMaxTtlMs: toMs(maxTtl ?? client.memory?.maxTtl ?? DEFAULTS.memory.maxTtl),
   }
+}
+
+export function resolveLifetimeOptions<Ttl, Stale>(
+  client: ResolvedClientOptions,
+  { ttl: cacheTtl, stale: cacheStale }: { readonly ttl?: Ttl; readonly stale?: Stale },
+) {
+  validateLifetimeFields(numeric(cacheTtl), numeric(cacheStale))
+  const ttl = cacheTtl ?? client.shared.ttl ?? DEFAULTS.ttl
+  const stale = cacheStale ?? client.shared.stale ?? DEFAULTS.stale
+  // A callback counts as 0: either numeric part alone can already exceed the limit.
+  toRedisTtlMs((numeric(ttl) ?? 0) + (numeric(stale) ?? 0))
+  return { ttl, stale }
 }
 
 export function resolveStaleWaitMs(staleWait: number) {
@@ -125,21 +143,15 @@ export function resolveCompression(option: SwrSharedOptions['compression']) {
   return { level, minBytes }
 }
 
-function validateFields(layer: SwrSharedOptions) {
-  const {
-    ttl,
-    stale,
-    fetchTimeout,
-    staleWait,
-    failureCooldown,
-    lockTtl,
-    pollInterval,
-    compression,
-  } = layer
+function validateLifetimeFields(ttl: number | undefined, stale: number | undefined) {
+  if (ttl !== undefined) requirePositive(ttl, 'ttl')
+  if (stale !== undefined) requireNonNegative(stale, 'stale')
+}
+
+function validateEngineFields(layer: Omit<SwrSharedOptions, 'ttl' | 'stale'>) {
+  const { fetchTimeout, staleWait, failureCooldown, lockTtl, pollInterval, compression } = layer
   const { level, minBytes } = typeof compression === 'object' ? compression : {}
 
-  if (ttl !== undefined) requirePositive(ttl, 'ttl')
-  if (typeof stale === 'number') requireNonNegative(stale, 'stale')
   check(
     fetchTimeout,
     isTimerSeconds,
