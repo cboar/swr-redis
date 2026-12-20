@@ -159,11 +159,13 @@ test('a throwing isFatal rejects a waiting stale caller with its own error', asy
   assert.deepEqual(events.labels(), ['fetch:stale:failed', 'get:failed'])
 })
 
-test('a throwing isFatal does not reject a background refresh', async (t) => {
+test('a detached refresh failure cools down without calling isFatal', async (t) => {
   const tracked: Promise<unknown>[] = []
+  let isFatalCalls = 0
   const { swr, peer, source } = setup(t, {
     isFatal: () => {
-      throw new Error('isFatal failed')
+      isFatalCalls++
+      return true
     },
     waitUntil: (promise) => tracked.push(promise),
   })
@@ -174,4 +176,5 @@ test('a throwing isFatal does not reject a background refresh', async (t) => {
   assert.equal(tracked.length, 1)
   await tracked[0]
   assert.equal(await peer.lockState('k'), 'cooldown')
+  assert.equal(isFatalCalls, 0)
 })

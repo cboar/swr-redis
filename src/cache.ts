@@ -3,6 +3,8 @@ import {
   encodeEnvelope,
   ENVELOPE_HEADER_SIZE,
   isAcceptable,
+  isUsable,
+  ownBytes,
   readEnvelopeHeader,
   readEnvelopePayload,
   type Accept,
@@ -30,7 +32,13 @@ import {
   toRedisTtlMs,
   type ResolvedCacheOptions,
 } from './options.ts'
-import { awaitWithin, pollDelayMs, sleep, startBoundedFetch, type FetchFailure } from './timing.ts'
+import {
+  awaitWithin,
+  pollDelayMs,
+  sleep,
+  startBoundedFetch,
+  type BoundedFetchResult,
+} from './timing.ts'
 import type {
   SwrCache,
   SwrCacheOptions,
@@ -121,10 +129,6 @@ type WaitResult<T> =
   | { outcome: 'timeout'; elapsedMs: number; stale?: Envelope<T> }
   | { outcome: 'error'; err: unknown }
   | { outcome: 'lock_takeover'; lock: RedisLock }
-
-// Result of a tracked refresh; never rejects.
-type RefreshOutcome<T> =
-  { kind: 'ok'; result: Fetched<T> } | { kind: 'failed'; err: unknown; fallback?: Envelope<T> }
 
 type Fetched<T> = Extract<SwrGetResult<T>, { source: 'fetch' }>
 
@@ -491,38 +495,39 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     req: CacheRequest<Context>,
     lock: RedisLock,
     trigger: Exclude<FetchTrigger, 'stale'>,
-  ): Promise<Fetched<T>> {
+  ) {
     const done = this.runRefresh(req, lock, trigger)
     this.client.track(done, req.waitUntil)
     const outcome = await awaitWithin(done, req.signal)
-    if (outcome.kind === 'failed') throw outcome.err
-    return outcome.result
+    if (outcome.status !== 'resolved') throw outcome.err
+    return outcome.value
   }
 
   private async refreshStale(req: CacheRequest<Context>, lock: RedisLock, stale: Envelope<T>) {
-    const done = this.runRefresh(req, lock, 'stale', stale)
+    const done = this.runRefresh(req, lock, 'stale')
     this.client.track(done, req.waitUntil)
 
-    // Leaving via `signal` or `staleWait` detaches the caller; the refresh keeps running.
-    // Serverless without a hook ignores staleWait: the winner waits for its refresh.
+    let outcome: BoundedFetchResult<Fetched<T>> | undefined
     if (req.canDetach) {
-      // Return without awaiting so a microtask-fast refresh can't beat a 0 ms staleWait.
+      // A microtask-fast refresh must not beat a zero staleWait.
       if (req.staleWaitMs === 0) return cached(stale, 'redis')
-      const outcome = await awaitWithin(done, req.signal, req.staleWaitMs)
-      if (outcome) return unwrapRefresh(outcome)
-      if (isUsable(stale)) return cached(stale, 'redis')
-      // The snapshot expired while waiting, so keep waiting as a cold caller.
+      outcome = await awaitWithin(done, req.signal, req.staleWaitMs)
+      if (!outcome && isUsable(stale)) return cached(stale, 'redis')
     }
-    return unwrapRefresh(await awaitWithin(done, req.signal))
+    outcome ??= await awaitWithin(done, req.signal)
+    if (outcome.status === 'resolved') return outcome.value
+    const fallback =
+      isUsable(stale) &&
+      (outcome.status === 'timeout' || !isFatalError(outcome.err, this.options.isFatal))
+    if (fallback) return cached(stale, 'redis')
+    throw outcome.err
   }
 
-  // Never rejects; settles after the commit or cooldown swap and memory update.
   private async runRefresh(
     req: CacheRequest<Context>,
     lock: RedisLock,
     trigger: FetchTrigger,
-    stale?: Envelope<T>,
-  ): Promise<RefreshOutcome<T>> {
+  ): Promise<BoundedFetchResult<Fetched<T>>> {
     const { key } = req
     const renewal = lock.startRenewal(this.options.lockTtlMs, {
       onRenewError: (err) => this.emit?.({ type: 'error', reason: 'redis', key, err }),
@@ -544,16 +549,16 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     if (outcome.status !== 'resolved') {
       // Cools down after preparation errors too, so a deterministic bug can't hot-loop the source.
       await this.endFailedRefresh(req, lock, renewal.lost)
-      return this.refreshFailure(outcome, stale)
+      return outcome
     }
     const prepared = outcome.value
     if (prepared.kind === 'no-cache') {
       if (!renewal.lost) this.releaseInBackground(req, lock)
-      return { kind: 'ok', result: fetched(prepared.value) }
+      return { status: 'resolved', value: fetched(prepared.value) }
     }
     // A lost lock sends no write, so memory is left as it is.
-    if (renewal.lost) return { kind: 'ok', result: fetched(prepared.primary.value) }
-    return { kind: 'ok', result: await this.commit(req, lock, prepared) }
+    if (renewal.lost) return { status: 'resolved', value: fetched(prepared.primary.value) }
+    return { status: 'resolved', value: await this.commit(req, lock, prepared) }
   }
 
   // Reports one fetch event per source call when it settles, whether or not a caller is attached.
@@ -592,24 +597,6 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
       await lock.cooldown(failureCooldownMs)
     } catch (err) {
       this.emit?.({ type: 'error', reason: 'redis', key: req.key, err })
-    }
-  }
-
-  private refreshFailure(failure: FetchFailure, stale: Envelope<T> | undefined): RefreshOutcome<T> {
-    // Judged when the refresh settles: the snapshot may have expired meanwhile.
-    const fallback = isUsable(stale) ? stale : undefined
-    if (failure.status === 'timeout' || !fallback)
-      return { kind: 'failed', err: failure.err, fallback }
-    const { err, fatal } = this.classifyFailure(failure.err)
-    return fatal ? { kind: 'failed', err } : { kind: 'failed', err, fallback }
-  }
-
-  // A throwing isFatal makes its own error the fatal one, so the refresh still never rejects.
-  private classifyFailure(err: unknown) {
-    try {
-      return { err, fatal: isFatalError(err, this.options.isFatal) }
-    } catch (thrown) {
-      return { err: thrown, fatal: true }
     }
   }
 
@@ -769,20 +756,21 @@ export class SwrCacheImpl<T = unknown, Context = void> implements SwrCache<T, Co
     value: T,
     override?: { readonly ttl?: number; readonly stale?: number },
   ): Lifetime {
-    const ttl = override?.ttl ?? this.resolveTtl(context, key, value)
-    return { ttl, stale: override?.stale ?? this.resolveStale(context, key, value, ttl) }
-  }
-
-  private resolveTtl(context: Context, key: string, value: T) {
-    const { ttl } = this.options
-    if (typeof ttl === 'number') return ttl
-    return requirePositive(ttl({ context, key, value }), 'ttl callback result')
-  }
-
-  private resolveStale(context: Context, key: string, value: T, ttl: number) {
-    const { stale } = this.options
-    if (typeof stale === 'number') return stale
-    return requireNonNegative(stale({ context, key, value, ttl }), 'stale callback result')
+    const { ttl, stale } = this.options
+    const entryTtl =
+      override?.ttl ??
+      (typeof ttl === 'number'
+        ? ttl
+        : requirePositive(ttl({ context, key, value }), 'ttl callback result'))
+    const entryStale =
+      override?.stale ??
+      (typeof stale === 'number'
+        ? stale
+        : requireNonNegative(
+            stale({ context, key, value, ttl: entryTtl }),
+            'stale callback result',
+          ))
+    return { ttl: entryTtl, stale: entryStale }
   }
 }
 
@@ -790,28 +778,12 @@ function isStale(result: SwrGetResult<unknown>) {
   return result.source === 'redis' && Date.now() >= result.timing.freshUntilMs
 }
 
-function isUsable<T>(entry: Envelope<T> | undefined): entry is Envelope<T> {
-  return entry !== undefined && Date.now() < entry.timing.expiresAtMs
-}
-
 function cached<T>(entry: Envelope<T>, source: 'memory' | 'redis'): SwrPeekResult<T> {
   return { value: entry.value, source, timing: entry.timing }
 }
 
-function unwrapRefresh<T>(outcome: RefreshOutcome<T>) {
-  if (outcome.kind === 'ok') return outcome.result
-  if (outcome.fallback) return cached(outcome.fallback, 'redis')
-  throw outcome.err
-}
-
 function fetched<T>(value: T, timing?: SwrEntryTiming): Fetched<T> {
   return timing ? { value, source: 'fetch', timing } : { value, source: 'fetch' }
-}
-
-// Copy a view that shares a much larger ArrayBuffer (Node's Buffer pool, a Redis reply, or a
-// reused codec buffer) so memory entries don't keep it alive. Buffer#slice doesn't copy.
-function ownBytes(payload: Uint8Array) {
-  return payload.byteLength * 2 < payload.buffer.byteLength ? new Uint8Array(payload) : payload
 }
 
 function resolveSecondary(
