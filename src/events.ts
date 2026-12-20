@@ -24,7 +24,7 @@ export function bindCacheEmitter(
   return (event) => emit({ ...event, cache: cacheName })
 }
 
-// Every failure is reported. Under 'protect-source' the caller also receives the returned error.
+// Emits an error event for every failure, then throws under 'protect-source'.
 export function reportRedisFailure(
   failures: readonly RedisFailure[],
   strategy: ResolvedClientOptions['failureStrategy'],
@@ -32,8 +32,8 @@ export function reportRedisFailure(
 ) {
   for (const { key, err } of failures) emit?.({ type: 'error', reason: 'redis', key, err })
   const [first] = failures
-  if (!first || strategy === 'availability') return undefined
-  return new SwrRedisError(
+  if (!first || strategy === 'availability') return
+  throw new SwrRedisError(
     first.key,
     first.err,
     failures.map((f) => f.key),

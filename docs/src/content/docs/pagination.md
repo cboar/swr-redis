@@ -45,21 +45,21 @@ const { items, total, hasMore } = await products.getWithMeta(query, { offset: 0,
 
 ## Options
 
-| Option          | Default        | Description                                                                                                       |
-| --------------- | -------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `key`           | required       | Returns the base cache key for a query. Include every filter and sort option.                                     |
-| `fetch`         | required       | Loads the items for a range of whole pages. See [Fetching pages](#fetching-pages).                                |
-| `pageSize`      | required       | Number of items per cached page. Changing it uses new cache keys, so pages cached at the old size are not reused. |
-| `prefetchPages` | `0`            | Extra pages to fetch after the requested range.                                                                   |
-| `ttl`, `stale`  | client values  | How long pages stay fresh, and how long they can then be served stale. Pass a number of seconds or a callback.    |
-| `codec`         | client `codec` | Codec for cached pages. Must be a `SwrGenericCodec`.                                                              |
+| Option | Default | Description |
+| --- | --- | --- |
+| `key` | required | Returns the base cache key for a query. Include every filter and sort option. |
+| `fetch` | required | Loads the items for a range of whole pages. See [Fetching pages](#fetching-pages). |
+| `pageSize` | required | Sets how many items each cached page holds. Changing it uses new cache keys, so pages cached at the old size are not reused. |
+| `prefetchPages` | `0` | Sets how many extra pages to fetch after the requested range. |
+| `ttl`, `stale` | client values | How long pages stay fresh, and how long they can then be served stale. Pass a number of seconds or a callback. |
+| `codec` | client `codec` | Turns pages into bytes and back. It must be a `SwrGenericCodec`. |
 
 The other [cache options](/swr-redis/configuration/#options), such as `name`,
 `memory`, `failureStrategy`, `fetchTimeout`, and `staleWait`, work the same way
 as on `swr.cache`.
 
-A `ttl` or `stale` callback runs once per fetch and sets the lifetime of every
-page that fetch writes. It receives `{ query, range, items, total, hasMore }`
+A `ttl` or `stale` callback runs once per cached fetch and sets the lifetime of
+every page that fetch writes. It receives `{ query, range, items, total, hasMore }`
 for the fetched range, and `stale` also receives the resolved `ttl`. For
 example, cache empty results for less time:
 

@@ -10,6 +10,8 @@ import {
   type SwrEntryTiming,
   type SwrFetchMeta,
   type SwrGetResult,
+  type SwrPeekResult,
+  type SwrRefreshResult,
   type SwrGenericCodec,
   type SwrCodec,
   type SwrEvent,
@@ -81,6 +83,21 @@ const userCache = swr.cache({
   fetch: async (userId, { signal }) => ({ id: userId, aborted: signal.aborted }),
 })
 expectType<Promise<{ id: string; aborted: boolean }>>(userCache.get('u_1'))
+expectType<Promise<SwrPeekResult<{ id: string; aborted: boolean }> | undefined>>(
+  userCache.peek('u_1'),
+)
+expectType<Promise<SwrRefreshResult<{ id: string; aborted: boolean }>>>(
+  userCache.refresh('u_1', { memory: false, waitUntil: () => {} }),
+)
+const refreshed = await userCache.refresh('u_1')
+expectType<'fetch' | 'direct'>(refreshed.source)
+expectType<typeof refreshed.source>('fetch')
+expectType<typeof refreshed.source>('direct')
+expectType<Promise<void>>(userCache.markStale('u_1'))
+// @ts-expect-error peek does not accept staleWait.
+userCache.peek('u_1', { staleWait: 0 })
+// @ts-expect-error refresh does not accept staleWait.
+userCache.refresh('u_1', { staleWait: 0 })
 // @ts-expect-error Missing required string context argument.
 userCache.get()
 // @ts-expect-error Context argument type must be preserved.
@@ -287,7 +304,7 @@ if (evt.type === 'get') {
   }
 }
 if (evt.type === 'fetch') {
-  expectType<'miss' | 'stale'>(evt.trigger)
+  expectType<'miss' | 'stale' | 'refresh'>(evt.trigger)
   expectType<boolean>(evt.direct)
   // @ts-expect-error A successful fetch carries no error.
   if (evt.ok) void evt.err

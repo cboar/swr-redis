@@ -43,6 +43,9 @@ export function wireClient(redis: RedisAdapter, options: Omit<SwrClientOptions, 
         getWithMeta: impl.getWithMeta.bind(impl),
         set: impl.set.bind(impl),
         invalidate: impl.invalidate.bind(impl),
+        peek: impl.peek.bind(impl),
+        refresh: impl.refresh.bind(impl),
+        markStale: impl.markStale.bind(impl),
         key: impl.key.bind(impl),
       }
     },
@@ -108,8 +111,7 @@ export function createClientInternals(init: ClientInternalsInit) {
       const failures = results.flatMap((result, i) =>
         result.status === 'rejected' ? [{ key: keys[i]!, err: result.reason as unknown }] : [],
       )
-      const redisError = reportRedisFailure(failures, strategy, emit)
-      if (redisError) throw redisError
+      reportRedisFailure(failures, strategy, emit)
     },
   }
 }

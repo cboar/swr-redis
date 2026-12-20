@@ -3,9 +3,9 @@ title: Codecs and compression
 description: Pick a built-in codec (msgpackr, v8, bson, json), write a custom SwrCodec, and configure payload compression.
 ---
 
-`createSwrClient` requires a `codec`. Processes sharing a key must use the same
-codec, and changing the codec or cached value shape requires a new key version
-(such as `:v2`).
+`createSwrClient` requires a `codec`. Every process that reads or writes the
+same key must use the same codec. When you change the codec or the shape of
+cached values, change the key version too, such as from `:v1` to `:v2`.
 
 ## `msgpackr`
 
@@ -13,9 +13,10 @@ codec, and changing the codec or cached value shape requires a new key version
 import { msgpackrCodec } from 'swr-redis/codecs/msgpackr'
 ```
 
-Good general default. Compact and fast, preserves rich JS types (`Date`, `Map`,
-`Set`, `bigint`, typed arrays, `Buffer`, `RegExp`, `Error`, and cycles), and
-works across Node versions. Requires `npm install msgpackr`.
+Use `msgpackr` as a general default. It is compact and fast, works across
+Node.js versions, and keeps JavaScript types such as `Date`, `Map`, `Set`,
+`bigint`, typed arrays, `Buffer`, `RegExp`, `Error`, and circular references.
+Install it with `npm install msgpackr`.
 
 ## `v8`
 
@@ -23,9 +24,11 @@ works across Node versions. Requires `npm install msgpackr`.
 import { v8Codec } from 'swr-redis/codecs/v8'
 ```
 
-Zero-dependency codec using `node:v8` structured serialization. Lossless for
-Node values, but its format follows the Node version, so reads fail across a
-rolling Node upgrade when older processes read entries written by newer ones.
+Use `v8` if you don't want to install another package. It uses `node:v8`
+serialization, which keeps types such as `Date`, `Map`, `Set`, `bigint`, typed
+arrays, and circular references. Newer Node.js versions can read values written by older ones, but older versions may fail to
+read values written by newer ones, such as during a rolling upgrade. See the
+[Node.js serialization API](https://nodejs.org/api/v8.html#serialization-api).
 
 ## `bson`
 
@@ -36,10 +39,10 @@ import { bsonCodec } from 'swr-redis/codecs/bson'
 const swr = createSwrClient({ redis, codec: bsonCodec({ BSON, from: db }) })
 ```
 
-For MongoDB documents (`ObjectId`, `Decimal128`, etc.). Pass `BSON` from
-`mongodb` (or the same `bson` copy that creates your values), and pass a
-`MongoClient`, `Db`, or `Collection` as `from` to inherit its type options (or
-override individual options with `deserialize`).
+Use `bson` for MongoDB documents with types such as `ObjectId` and `Decimal128`.
+Pass `BSON` from `mongodb`, or from the same `bson` package that creates your
+values. Pass a `MongoClient`, `Db`, or `Collection` as `from` to reuse its type
+options. To change individual options, pass `deserialize`.
 
 ## `json`
 
@@ -47,18 +50,18 @@ override individual options with `deserialize`).
 import { jsonCodec } from 'swr-redis/codecs/json'
 ```
 
-Zero-dependency UTF-8 JSON for cross-language sharing. Values JSON cannot
-represent lose their types (`Date` becomes a string, `bigint` throws, and `Map`,
-`Set`, and `Buffer` become plain objects) unless you pass
-`{ replacer, reviver }`.
+Use `json` when your values are plain JSON data. It has no dependencies. Values
+that JSON cannot represent lose their types: a `Date` becomes a string, a
+`bigint` throws, and `Map`, `Set`, and `Buffer` become plain objects. Pass
+`{ replacer, reviver }` to keep them.
 
 ## Custom codec
 
 Implement `SwrCodec<T>` for a typed per-cache codec or `SwrGenericCodec` for a
 client-wide codec. TypeScript cannot verify that a generic codec decodes back
 to the stored type. Return fresh bytes from `encode` without overwriting them
-later, and never mutate the `bytes` passed to `decode`, since returned values
-may hold views into them.
+later. Never change the `bytes` passed to `decode`, because a decoded value, such
+as a `Buffer`, can share memory with them.
 
 ```ts
 import type { SwrCodec } from 'swr-redis'
@@ -77,13 +80,13 @@ const featureCounts = swr.cache({
 
 ## Compression
 
-Payloads of 256 bytes or more are zlib-compressed at level `1` by default. Pass
-`compression: false` or `level: 0` to disable it, or `{ level, minBytes }` to
-tune it (`level` `0` to `9`). Changing compression settings doesn't require a
-new key version.
+By default, the cache compresses values of 256 bytes or more with zlib at
+level 1. Pass `compression: false` to turn it off, or `{ level, minBytes }` to
+tune it. `level` goes from 0 to 9, and 0 also turns it off. You can change
+compression settings without changing the key version.
 
-Entries in an unknown format are treated as misses (never served stale) and
-refetched while emitting an `unreadable`
-[error event](/swr-redis/observability/#error-event-reasons). A decode or
-decompression failure emits `unreadable` and the read throws (it is not
-refetched), so invalidate the key or bump its version.
+If the cache finds a value in an unknown format, it treats the value as missing
+and fetches a new one. It never serves that value as stale. If a value fails to
+decode or decompress, the read throws instead. Invalidate the key or change its
+version to recover. Both cases emit an `unreadable`
+[error event](/swr-redis/observability/#error-event-reasons).

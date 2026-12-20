@@ -3,19 +3,24 @@ title: Fetch results and batch writes
 description: Read fetch metadata, skip caching individual results with SwrNoCache, and write related keys with SwrWriteBatch.
 ---
 
-A cache's `fetch(context, meta)` returns a value to cache,
-`new SwrNoCache(value)` to skip caching, or
-`new SwrWriteBatch({ primary, ttl?, stale?, secondary? })` to write related keys
-in the same fetch.
+The cache stores whatever `fetch` returns. To return a value without caching it,
+wrap it in `SwrNoCache`. To cache related keys from the same fetch, return a
+`SwrWriteBatch`.
 
 ## Fetch metadata
 
-Pass `meta.signal` to your loader so it aborts on `fetchTimeout` or when every
-caller leaves a fallback fetch. Check `meta.cacheWrite === 'skip'` during a
-[fallback fetch](/swr-redis/stale-and-failures/#failure-strategies) to skip work that
-only warms secondary keys.
+`fetch` receives the cache context and a `meta` object. Pass `meta.signal` to
+your database calls so they stop when `fetchTimeout` runs out, or when every
+caller has stopped waiting for a
+[fetch after a Redis failure](/swr-redis/stale-and-failures/#failure-strategies).
+
+During that kind of fetch, `meta.cacheWrite` is `'skip'` because nothing will be
+cached. Check it to skip work that only prepares secondary keys.
 
 ## Skip caching with `SwrNoCache`
+
+Wrap a value in `SwrNoCache` to return it to the caller without caching it.
+The value already cached for the key stays as it is.
 
 ```ts
 import { SwrNoCache } from 'swr-redis'
@@ -26,7 +31,6 @@ interface Profile {
 }
 
 const profileCache = swr.cache<Profile | null, string>({
-  name: 'profiles',
   key: (id) => `profile:${id}`,
   fetch: async (id, { signal }) => {
     const profile = await db.loadProfile(id, { signal })
@@ -36,21 +40,20 @@ const profileCache = swr.cache<Profile | null, string>({
 })
 ```
 
-Nothing is cached and existing entries stay untouched.
-
 ## Write related keys with `SwrWriteBatch`
+
+Return a `SwrWriteBatch` to cache the `primary` value under the requested key and
+each `secondary` entry under its own key. The caller gets the `primary` value.
 
 ```ts
 import { SwrWriteBatch } from 'swr-redis'
 
 const accountCache = swr.cache({
-  name: 'accounts',
   key: (id: string) => `account:${id}`,
   fetch: (id) => db.getAccount(id),
 })
 
 const userGraphCache = swr.cache({
-  name: 'user-graphs',
   key: (id: string) => `user-graph:${id}`,
   fetch: async (id, { cacheWrite, signal }) => {
     const { graph, account } = await db.loadUserGraph(id, { signal })
@@ -69,15 +72,17 @@ const userGraphCache = swr.cache({
 })
 ```
 
-- **Lifetimes.** `batch.ttl` and `batch.stale` override the cache defaults for
-  `primary`, and secondary entries inherit `primary`'s resolved `ttl` and
-  `stale` unless they specify their own (each field separately).
-- **Codecs.** Secondary writes default to the producing cache's `codec`, so pass
-  the target cache's `codec` when it differs (TypeScript does not check that
-  `value` matches `codec`).
-- **Not atomic.** `primary` commits first under its lock, and secondary entries
-  are not written if `primary` fails to commit or loses its lock. A secondary
-  write can overwrite a newer value already cached under that key.
-- **Partial write failures.** If any entry fails validation or encoding,
-  nothing is written. If Redis rejects a secondary write, the caller still gets
-  `primary` and a `redis` error event names the failed key.
+- **Set lifetimes on the batch or on each entry.** The batch's `ttl` and
+  `stale` override the cache's values for `primary`. Each secondary entry uses
+  the same `ttl` and `stale` as `primary` unless it sets its own. It can set
+  either one separately.
+- **Pass the target cache's codec when it differs.** Secondary entries use the
+  `codec` of the cache that runs the fetch. TypeScript does not check that a
+  `value` matches its `codec`.
+- **Secondary writes can overwrite newer values.** The cache writes `primary`
+  first and skips the secondary entries if that write fails. Each secondary
+  entry then replaces whatever is cached under its key, even a newer value.
+- **One invalid entry cancels the whole batch.** If any entry fails validation
+  or encoding, the cache writes nothing. If Redis rejects a secondary write,
+  the caller still gets `primary`, and a `redis` error event names the failed
+  key.

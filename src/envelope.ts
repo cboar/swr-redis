@@ -52,6 +52,20 @@ export function isAcceptable(timing: SwrEntryTiming, accept: Accept, now: number
   return now < (accept === 'fresh' ? timing.freshUntilMs : timing.expiresAtMs)
 }
 
+// Builds a header that ends freshness at `now` and keeps the entry's stale time, with the matching
+// Redis TTL. Returns undefined if the entry is already stale, or an empty header to remove it.
+export function staleHeader(bytes: Buffer, now: number) {
+  const header = readEnvelopeHeader(bytes)
+  if (header && now >= header.timing.freshUntilMs) return undefined
+  // An unknown format can't be patched, so it is removed like an entry with no stale time.
+  const staleMs = header ? header.timing.expiresAtMs - header.timing.freshUntilMs : 0
+  if (staleMs <= 0) return { header: Buffer.alloc(0), ttlMs: 0 }
+  const out = Buffer.from(bytes)
+  out.writeDoubleBE(now, 8)
+  out.writeDoubleBE(now + staleMs, 16)
+  return { header: out, ttlMs: Math.ceil(staleMs) }
+}
+
 export function encodeEnvelope<T>(
   value: T,
   timing: SwrEntryTiming,

@@ -17,13 +17,18 @@ interface BsonModule {
 }
 
 export interface BsonCodecOptions {
-  /** `BSON` imported from the `mongodb` or `bson` package */
+  /** Pass `BSON` from the `mongodb` or `bson` package that creates your values. */
   BSON: BsonModule
-  /** MongoClient, Db, or Collection to inherit read options from. */
+  /**
+   * Copies the BSON type options of a `MongoClient`, `Db` or `Collection`, so cached values decode
+   * to the same types as query results.
+   */
   from?: { readonly bsonOptions: BsonTypeOptions }
+  /** Sets BSON type options, overriding any copied from `from`. */
   deserialize?: BsonTypeOptions
 }
 
+/** Stores values as BSON, for MongoDB documents with types such as `ObjectId` and `Decimal128`. */
 export function bsonCodec({ BSON, from, deserialize }: BsonCodecOptions): SwrGenericCodec {
   const options: BsonTypeOptions = {}
   for (const key of TYPE_OPTIONS) {

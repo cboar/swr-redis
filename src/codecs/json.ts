@@ -8,6 +8,10 @@ export interface JsonCodecOptions {
   reviver?: (this: unknown, key: string, value: unknown) => unknown
 }
 
+/**
+ * Stores values as JSON. Pass `replacer` and `reviver` to keep types JSON can't represent, such as
+ * `Date`, `Map` and `bigint`.
+ */
 export function jsonCodec({ replacer, reviver }: JsonCodecOptions = {}): SwrGenericCodec {
   return {
     // JSON.stringify(undefined) handled to preserve top-level undefined.

@@ -1,6 +1,6 @@
 ---
 title: Observability and errors
-description: Instrument cache activity with onEvent, handle typed error classes, and mark fatal fetch errors.
+description: Track cache activity with onEvent and handle errors with instanceof.
 ---
 
 Clients report cache activity through `onEvent` and throw typed errors you can
@@ -8,8 +8,9 @@ match with `instanceof`.
 
 ## Subscribe to events
 
-Pass `onEvent` to `createSwrClient` and give each cache a low-cardinality `name`
-so metrics can group by `event.cache` instead of by key:
+Pass `onEvent` to `createSwrClient`. Give each cache a `name` so your metrics can
+group events by `event.cache` instead of by key. Use a small, fixed set of
+names.
 
 ```ts
 import { SwrRedisError, SwrTimeoutError } from 'swr-redis'
@@ -17,87 +18,80 @@ import { SwrRedisError, SwrTimeoutError } from 'swr-redis'
 const swr = createSwrClient({
   redis,
   codec,
-  prefix: 'my-app:prod',
-  onEvent: (e) => {
-    const cache = e.cache ?? 'unnamed'
-    if (e.type === 'get') {
-      metrics.observe('swr_get_ms', e.durationMs, { cache })
-      if (!e.ok) {
+  onEvent: (event) => {
+    const cache = event.cache ?? 'unnamed'
+    if (event.type === 'get') {
+      metrics.observe('swr_get_ms', event.durationMs, { cache })
+      if (!event.ok) {
         const kind =
-          e.err instanceof SwrTimeoutError ? 'timeout' : e.err instanceof SwrRedisError ? 'redis' : 'other'
+          event.err instanceof SwrTimeoutError
+            ? 'timeout'
+            : event.err instanceof SwrRedisError
+              ? 'redis'
+              : 'other'
         return metrics.inc('swr_get_errors', { cache, kind })
       }
-      metrics.inc('swr_gets', { cache, source: e.source, stale: String(e.stale) })
-    } else if (e.type === 'fetch') {
-      metrics.observe('swr_fetch_ms', e.durationMs, { cache, trigger: e.trigger, ok: String(e.ok) })
-    } else if (e.type === 'error') {
-      metrics.inc('swr_errors', { cache, reason: e.reason })
-      logger.warn(e, `swr.${e.reason}`)
+      metrics.inc('swr_gets', { cache, source: event.source, stale: String(event.stale) })
+    } else if (event.type === 'fetch') {
+      const labels = { cache, trigger: event.trigger, ok: String(event.ok) }
+      metrics.observe('swr_fetch_ms', event.durationMs, labels)
+    } else if (event.type === 'error') {
+      metrics.inc('swr_errors', { cache, reason: event.reason })
+      logger.warn(event, `swr.${event.reason}`)
     }
     // No exhaustive check: new event types may be added.
   },
 })
 ```
 
-- **Hit rate:** `get` events with `source` `'memory'` or `'redis'` over all
-  `get` events (callers that waited on another fetch count as Redis hits).
-- **Stale rate:** `get` events with `stale: true`.
-- **Source load and latency:** `fetch` events by `trigger`, with `direct`
-  showing fetches that bypassed Redis.
-- **Failed calls:** classify `err` on failed `get` events with `instanceof`.
-- **Cache health:** `error` events by `reason`, whether or not the caller
-  recovered.
+Use these events to track:
+
+- **Hit rate.** Divide the `get` events whose `source` is memory or Redis by all
+  `get` events. A caller that waited for another caller's fetch counts as a
+  Redis hit.
+- **Stale rate.** Count the `get` events with `stale: true`.
+- **Source load and latency.** Group `fetch` events by `trigger`. `direct` marks
+  fetches that skipped Redis.
+- **Failed calls.** Check `err` on failed `get` events with `instanceof`.
+- **Cache health.** Group `error` events by `reason`. They are sent even when
+  the caller still got a value.
+
+## Events
+
+Use `type` to identify each `SwrEvent`. Every event includes `key`. If you set
+`name`, the event also includes it as `cache`.
+
+| `type` | When you receive it | What to check |
+| --- | --- | --- |
+| `'get'` | A `get` or `getWithMeta` call finishes. | Check `durationMs` and `ok`. If the call succeeds, check [`source`](/swr-redis/cache-methods/#get-read-cached-values) and `stale`. If it fails, check `err`. |
+| `'fetch'` | A fetch and its encoding finish. | Check `durationMs`, `trigger`, `direct`, and `ok`. If the fetch fails, check `err`. |
+| `'error'` | A cache operation fails, even if the caller still gets a value. | Check `reason` and `err`. The cache omits `err` for `lock_lost`. |
+
+On a `fetch` event, `durationMs` includes encoding, and `trigger` tells you
+what caused the fetch: a missing value, a stale value, or a call to `refresh`.
+`direct` is true when the cache fetched the value without caching it after a
+Redis failure.
+
+### Error event reasons
+
+- **`redis`** means a Redis command failed. You receive one event per key
+  under either `failureStrategy`.
+- **`unreadable`** means the cache found an unknown format or could not
+  decode or decompress the value. The cache treats an unknown format as a
+  missing value.
+- **`lock_lost`** means the cache skipped the write because the fetch's lock
+  expired, or because a call such as `set`, `invalidate`, or `refresh` stopped
+  that fetch from caching its result.
 
 ## Errors
 
-All library errors extend `SwrCacheError` (which extends `Error`):
+Every error the library throws extends `SwrCacheError`, which extends `Error`.
 
 | Class | Thrown when | Useful fields |
 | --- | --- | --- |
 | `SwrValidationError` | An option, key, or other input passed to the library is invalid. | |
-| `SwrRedisError` | Under `'protect-source'`, Redis fails before a fetch with no stale value to serve, or during `set`, `invalidate`, or `invalidateKeys`. | `key`, `keys`, `cause` |
-| `SwrTimeoutError` | The waiting limit (`'wait'`) or `fetchTimeout` (`'fetch'`) expires with no usable stale value to serve. | `key`, `elapsedMs`, `phase` |
+| `SwrRedisError` | Under `'protect-source'`, Redis fails during a call. `get` throws it only if Redis fails before the fetch and no cached value is available. `refresh` throws it only if Redis fails before the fetch. | `key`, `keys`, `cause` |
+| `SwrTimeoutError` | Waiting for another caller's fetch, or the fetch itself, takes longer than `fetchTimeout` and no stale value is available. `phase` tells you which one timed out. | `key`, `elapsedMs`, `phase` |
 
-`get(ctx, { signal: AbortSignal.timeout(ms) })` rejects with the signal's
+When a `signal` you pass to `get` times out, the call rejects with the signal's
 `TimeoutError`, not `SwrTimeoutError`.
-
-## Mark fatal fetch errors
-
-When a refresh fails while its caller is still waiting (`staleWait > 0`, or
-`runtime: 'serverless'` without `waitUntil`), that caller gets the stale value
-by default. Pass `isFatal` to rethrow matching errors to it instead:
-
-```ts
-const strictUsers = swr.cache({
-  name: 'strict-users',
-  staleWait: Infinity,
-  isFatal: (err) => err instanceof SchemaMismatchError,
-  key: (id: string) => `user:${id}`,
-  fetch: (id, { signal }) => db.getUser(id, { signal }),
-})
-```
-
-`SwrValidationError` thrown in `fetch` is always fatal (other library errors
-from nested caches are ordinary failures unless matched). `isFatal` only rejects
-the caller running the refresh, while it is still attached. Other callers still
-get stale and the entry stays, so it is not a security boundary.
-
-## Events
-
-`SwrEvent` is a discriminated union on `type`. Every event includes `key`, and
-`cache` when `name` is set.
-
-| `type` | Fields | Emitted when |
-| --- | --- | --- |
-| `'get'` | `durationMs`, `ok`, `source` and `stale` (if `ok`), or `err` | A `get` or `getWithMeta` call settles (`source` matches [`getWithMeta()`](/swr-redis/#read-cached-values)). |
-| `'fetch'` | `durationMs`, `trigger` (`'miss' \| 'stale'`), `direct`, `ok`, `err` (if not `ok`) | A source call settles, including encoding (`direct` marks an uncached fallback fetch). |
-| `'error'` | `reason`, `err` (absent for `lock_lost`) | A cache-layer failure occurs, whether or not the caller recovered. |
-
-### Error event reasons
-
-- **`redis`:** a Redis command failed under either `failureStrategy` (one event
-  per key).
-- **`unreadable`:** an entry had an unknown format (treated as a miss) or failed
-  to decode or decompress.
-- **`lock_lost`:** the fetch's lock expired or was cleared by `set` or
-  `invalidate` before its write, so the write was skipped.

@@ -173,6 +173,20 @@ test('abort during a lock takeover releases the taken lock', async (t) => {
   assert.deepEqual(events.labels(), ['get:failed'])
 })
 
+test('aborting a direct refresh aborts its fetch', async (t) => {
+  const { swr, redis, source } = setup(t)
+  redis.fail('set')
+  const fetch = source(source.HOLD)
+  const cache = swr.cache({ key: 'k', fetch })
+
+  const controller = new AbortController()
+  const pending = cache.refresh(undefined, { signal: controller.signal })
+  const call = await fetch.held()
+  controller.abort(reason)
+  await assert.rejects(pending, (e) => e === reason)
+  assert.equal(call.signal.aborted, true)
+})
+
 test('a caller waits on a refresh until it leaves, and the refresh still commits', async (t) => {
   const { swr, peer, source, events, tick } = setup(t, { timers: true })
   const fetch = source(source.HOLD)

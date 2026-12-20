@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
+import { ENVELOPE_HEADER_SIZE, staleHeader } from './envelope.ts'
 import type { RedisAdapter } from './redis.ts'
 
 // Held in the lock key after a failed fetch. Owner tokens are 8 bytes, so it can't collide.
@@ -65,6 +66,28 @@ const WAIT_SNAPSHOT_SCRIPT = `
 return { redis.call("GETRANGE", KEYS[1], 0, ARGV[1]), redis.call("GET", KEYS[2]) }
 `
 
+const REVOKE_AND_READ_HEADER_SCRIPT = `
+redis.call("UNLINK", KEYS[2])
+return redis.call("GETRANGE", KEYS[1], 0, ${ENVELOPE_HEADER_SIZE - 1})
+`
+
+// Replaces the header if the stored one still equals ARGV[1]. An empty ARGV[2] removes the entry
+// instead. SETRANGE keeps the key's TTL, and PEXPIRE only ever shortens it.
+const PATCH_HEADER_SCRIPT = `
+if redis.call("GETRANGE", KEYS[1], 0, ${ENVELOPE_HEADER_SIZE - 1}) ~= ARGV[1] then
+  return
+end
+if ARGV[2] == "" then
+  redis.call("UNLINK", KEYS[1])
+  return
+end
+redis.call("SETRANGE", KEYS[1], 0, ARGV[2])
+local ttl = tonumber(ARGV[3])
+if redis.call("PTTL", KEYS[1]) > ttl then
+  redis.call("PEXPIRE", KEYS[1], ttl)
+end
+`
+
 // `name` becomes an ioredis method on the caller's client, hence the prefix.
 function defineScript(name: string, numberOfKeys: number, lua: string) {
   return {
@@ -85,6 +108,8 @@ export const SCRIPTS = {
   releaseLock: defineScript('ReleaseLock', 1, RELEASE_LOCK_SCRIPT),
   setAndClearLock: defineScript('SetAndClearLock', 2, SET_AND_CLEAR_LOCK_SCRIPT),
   waitSnapshot: defineScript('WaitSnapshot', 2, WAIT_SNAPSHOT_SCRIPT),
+  revokeAndReadHeader: defineScript('RevokeAndReadHeader', 2, REVOKE_AND_READ_HEADER_SCRIPT),
+  patchHeader: defineScript('PatchHeader', 1, PATCH_HEADER_SCRIPT),
 }
 
 export type Script = (typeof SCRIPTS)[keyof typeof SCRIPTS]
@@ -109,6 +134,16 @@ export async function waitSnapshot(
   return reply as [header: Buffer, lock: Buffer | null]
 }
 
+// After the lock is revoked, only set() or a fetch that started later can write the entry. If the
+// header changed before the patch, the entry is newer than this call and is left alone.
+export async function markStale(redis: RedisAdapter, dataKey: string, lockKey: string) {
+  const stored = (await redis.run(SCRIPTS.revokeAndReadHeader, [dataKey, lockKey], [])) as Buffer
+  // A missing key reads as an empty header and only needs the revocation.
+  const next = stored.length > 0 && staleHeader(stored, Date.now())
+  if (!next) return
+  await redis.run(SCRIPTS.patchHeader, [dataKey], [stored, next.header, String(next.ttlMs)])
+}
+
 export function isCooldownMarker(value: Buffer) {
   return value.equals(COOLDOWN_MARKER_BUFFER)
 }
@@ -131,6 +166,13 @@ export class RedisLock {
 
   async acquire(ttlMs: number) {
     return String(await this.runAsOwner(SCRIPTS.acquireLock, String(ttlMs))) as AcquireOutcome
+  }
+
+  // Replaces any owner or cooldown marker. Every script checks the token, so the displaced owner
+  // can't commit, extend, cool down or release this lock.
+  async takeover(ttlMs: number) {
+    await this.redis.set(this.key, this.token, ttlMs)
+    return 'acquired' as const
   }
 
   async extend(ttlMs: number) {
