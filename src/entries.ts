@@ -22,16 +22,17 @@ export interface WriteSpec<V = unknown> {
   codec?: SwrCodec<any>
 }
 
-export type CommitPlan<T> = (
-  | { kind: 'no-cache'; value: T }
-  | {
-      kind: 'write'
-      primary: Omit<WriteSpec<T>, 'key' | 'codec'>
-      secondary?: readonly WriteSpec[]
-    }
-) & {
+export interface CommitPlan<T> {
+  primary: T
   // A multi-page fetch returns a different slice from the page it locks.
   responseOverride?: T
+  write: WritePlan | undefined
+}
+
+interface WritePlan {
+  ttl: number
+  stale: number
+  secondary?: readonly WriteSpec[]
 }
 
 export type PreparedWrite<V = unknown> = RedisWriteEntry &
@@ -105,14 +106,15 @@ export function createEntries<T>(
   function prepareCommit(key: string, plan: CommitPlan<T>, useMemory: boolean) {
     const resolveResponse = (anchorValue: T) =>
       plan.responseOverride === undefined ? anchorValue : applyValueMode(plan.responseOverride)
-    if (plan.kind === 'no-cache') {
+    if (!plan.write) {
       // Validate the anchor even when returning a different window.
-      const anchorValue = applyValueMode(plan.value)
+      const anchorValue = applyValueMode(plan.primary)
       return { value: resolveResponse(anchorValue), writes: undefined }
     }
+    const { ttl, stale, secondary: secondaryWrites = [] } = plan.write
     const cachedAtMs = Date.now()
-    const primary = prepareWrite({ ...plan.primary, key }, cachedAtMs, useMemory)
-    const secondary = (plan.secondary ?? []).map((write) =>
+    const primary = prepareWrite({ key, value: plan.primary, ttl, stale }, cachedAtMs, useMemory)
+    const secondary = secondaryWrites.map((write) =>
       prepareWrite(write, cachedAtMs, useMemory, 'secondary'),
     )
     return { value: resolveResponse(primary.value), writes: { primary, secondary } }

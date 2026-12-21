@@ -23,8 +23,8 @@ export type ResolveResult<T> =
   | { kind: 'direct'; value: T }
 
 export interface Loader<T> {
-  // A loader can fetch a whole window even when it locks just one page.
-  directFetchKey?: string
+  // Different windows can share an anchor but need different direct fetches.
+  directDedupeKey?: string
   fetchForCommit: (signal: AbortSignal) => Promise<CommitPlan<T>>
   fetchDirect: (signal: AbortSignal) => Promise<T>
 }
@@ -253,8 +253,8 @@ export function createEngine<T>(client: ClientInternals, options: ResolvedEngine
     reportRedisFailure([{ key: req.key, err }], options.failureStrategy, emit)
     req.signal?.throwIfAborted()
     // A shared direct fetch may have started before this refresh was called.
-    const directKey = trigger === 'refresh' ? undefined : (loader.directFetchKey ?? req.key)
-    const outcome = await directFetches.run(directKey, req.signal, () =>
+    const dedupeKey = trigger === 'refresh' ? undefined : (loader.directDedupeKey ?? req.key)
+    const outcome = await directFetches.run(dedupeKey, req.signal, () =>
       startFetch(req.key, trigger, true, async (signal) => {
         const value = await loader.fetchDirect(signal)
         // A source that ignores the signal can resolve after abort. Skip the codec for that

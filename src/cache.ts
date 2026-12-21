@@ -92,13 +92,13 @@ export function createCache<T = unknown, Context = void>(
   }
 
   function toCommitPlan(context: Context, key: string, result: SwrFetchResult<T>): CommitPlan<T> {
-    if (result instanceof SwrNoCache) return { kind: 'no-cache', value: result.value }
+    if (result instanceof SwrNoCache) return { primary: result.value, write: undefined }
     if (!(result instanceof SwrWriteBatch)) {
-      return { kind: 'write', primary: { value: result, ...lifetime(context, key, result) } }
+      return { primary: result, write: lifetime(context, key, result) }
     }
     validateBatch(result, key)
-    const value = result.primary
-    const entryLifetime = lifetime(context, key, value, result)
+    const primary = result.primary
+    const entryLifetime = lifetime(context, key, primary, result)
     // A spread would drop getters on a class implementing SwrCacheWrite.
     const secondary = result.secondary.map((write) => ({
       key: write.key,
@@ -107,7 +107,7 @@ export function createCache<T = unknown, Context = void>(
       ttl: write.ttl ?? entryLifetime.ttl,
       stale: write.stale ?? entryLifetime.stale,
     }))
-    return { kind: 'write', primary: { value, ...entryLifetime }, secondary }
+    return { primary, write: { ...entryLifetime, secondary } }
   }
 
   function lifetime(

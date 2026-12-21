@@ -247,7 +247,7 @@ export function createSwrPaginatedCache<TItem, Query = void>(
   function loaderOf(win: Window, anchorPage: number): Loader<StoredPage<TItem>> {
     return {
       // Coalesce by aligned span. Each caller slices its own window.
-      directFetchKey: `${win.baseKey}:s${pageSize}:w${win.first}-${win.last}`,
+      directDedupeKey: `${win.baseKey}:s${pageSize}:w${win.first}-${win.last}`,
       fetchForCommit: (signal) => fetchCached(win, anchorPage, signal),
       // Skip prefetch on the direct path.
       fetchDirect: async (signal) => (await fetchRange(win, win.last, signal)).fetched,
@@ -269,7 +269,7 @@ export function createSwrPaginatedCache<TItem, Query = void>(
     }
     const primary = pageAt(anchorPage)
     const responseOverride = win.multiPage ? sliceWindow(win, fetched) : undefined
-    if (noCache) return { kind: 'no-cache', value: primary, responseOverride }
+    if (noCache) return { primary, responseOverride, write: undefined }
 
     // Store empty end pages only for the requested range.
     const lastStored = ended ? Math.max(endPage, win.last) : lastFetched
@@ -285,10 +285,12 @@ export function createSwrPaginatedCache<TItem, Query = void>(
       pageKey(win.baseKey, anchorPage),
     )
     return {
-      kind: 'write',
-      primary: { value: primary, ...lifetime },
-      secondary: secondary.map((write) => ({ ...write, ...lifetime })),
+      primary,
       responseOverride,
+      write: {
+        ...lifetime,
+        secondary: secondary.map((write) => ({ ...write, ...lifetime })),
+      },
     }
   }
 
