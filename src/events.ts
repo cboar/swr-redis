@@ -41,6 +41,6 @@ export function reportRedisFailure(
 }
 
 interface RedisFailure {
-  readonly key: string
-  readonly err: unknown
+  key: string
+  err: unknown
 }

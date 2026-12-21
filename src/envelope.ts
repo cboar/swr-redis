@@ -5,8 +5,8 @@ import type { SwrCodec, SwrEntryTiming } from './types.ts'
 export type Accept = 'fresh' | 'usable'
 
 export interface Envelope<T> {
-  readonly value: T
-  readonly timing: SwrEntryTiming
+  value: T
+  timing: SwrEntryTiming
 }
 
 type EnvelopeHeader = NonNullable<ReturnType<typeof readEnvelopeHeader>>

@@ -15,27 +15,27 @@ import { resolveStaleWaitMs, type ResolvedEngineOptions } from './options.ts'
 import type { SwrGetOptions } from './types.ts'
 
 export interface KeyRequest {
-  readonly key: string
-  readonly dataKey: string
-  readonly lockKey: string
-  readonly signal?: AbortSignal
-  readonly waitUntil?: (promise: Promise<unknown>) => void
-  readonly useMemory: boolean
-  readonly staleWaitMs: number
+  key: string
+  dataKey: string
+  lockKey: string
+  signal?: AbortSignal
+  waitUntil?: (promise: Promise<unknown>) => void
+  useMemory: boolean
+  staleWaitMs: number
   // True when a stale refresh may outlive the call (runtime 'server' or a waitUntil hook).
-  readonly canReturnStaleEarly: boolean
+  canReturnStaleEarly: boolean
 }
 
 export type UnresolvedRead<T> =
-  | { readonly status: 'stale'; readonly req: KeyRequest; readonly envelope: Envelope<T> }
-  | { readonly status: 'miss'; readonly req: KeyRequest }
-  | { readonly status: 'redis_error'; readonly req: KeyRequest; readonly err: unknown }
+  | { status: 'stale'; req: KeyRequest; envelope: Envelope<T> }
+  | { status: 'miss'; req: KeyRequest }
+  | { status: 'redis_error'; req: KeyRequest; err: unknown }
 
 export type ReadResult<T> =
   | {
-      readonly status: 'fresh'
-      readonly source: 'memory' | 'redis'
-      readonly envelope: Envelope<T>
+      status: 'fresh'
+      source: 'memory' | 'redis'
+      envelope: Envelope<T>
     }
   | UnresolvedRead<T>
 

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { jsonCodec } from '../src/codecs/json.ts'
-import { SwrNoCache, SwrRedisError, SwrValidationError, type SwrClient } from '../src/index.ts'
+import { SwrNoCache, SwrRedisError, type SwrClient } from '../src/index.ts'
 import {
   createSwrPaginatedCache,
   type SwrPageRange,

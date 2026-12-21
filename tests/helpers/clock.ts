@@ -9,7 +9,7 @@ const clocks = new WeakMap<TestContext, { redis: FakeRedis }>()
  * automatically. Calling it again in the same test only switches the FakeRedis, because a second
  * `Date.now` mock would be restored to the first mock instead of the real clock.
  */
-export function useRedisClock(t: TestContext, redis: FakeRedis): void {
+export function useRedisClock(t: TestContext, redis: FakeRedis) {
   const clock = clocks.get(t)
   if (clock) {
     clock.redis = redis
@@ -21,7 +21,7 @@ export function useRedisClock(t: TestContext, redis: FakeRedis): void {
 }
 
 /** Advance FakeRedis and the mocked timers together, then let command continuations run. */
-export async function tick(t: TestContext, redis: FakeRedis, ms: number): Promise<void> {
+export async function tick(t: TestContext, redis: FakeRedis, ms: number) {
   redis.advanceTime(ms)
   t.mock.timers.tick(ms)
   await setImmediate()

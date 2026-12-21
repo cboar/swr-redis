@@ -98,7 +98,7 @@ export function resolveEngineOptions<T>(
 
 export function resolveLifetimeOptions<Ttl, Stale>(
   client: ResolvedClientOptions,
-  { ttl: cacheTtl, stale: cacheStale }: { readonly ttl?: Ttl; readonly stale?: Stale },
+  { ttl: cacheTtl, stale: cacheStale }: { ttl?: Ttl; stale?: Stale },
 ) {
   validateLifetimeFields(numeric(cacheTtl), numeric(cacheStale))
   const ttl = cacheTtl ?? client.shared.ttl ?? DEFAULTS.ttl

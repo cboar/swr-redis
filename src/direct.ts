@@ -1,7 +1,7 @@
 import { awaitWithin, type BoundedFetch } from './timing.ts'
 
 interface Entry<T> {
-  readonly fetch: BoundedFetch<T>
+  fetch: BoundedFetch<T>
   callers: number
 }
 
@@ -34,7 +34,7 @@ export class DirectFetches<T> {
   }
 
   private open(key: string, start: () => BoundedFetch<T>) {
-    const entry: Entry<T> = { fetch: start(), callers: 0 }
+    const entry = { fetch: start(), callers: 0 }
     this.inFlight.set(key, entry)
     void entry.fetch.result.then(() => this.remove(key, entry))
     return entry

@@ -15,27 +15,27 @@ import { toRedisTtlMs, type ResolvedClientOptions, type ResolvedEngineOptions } 
 import type { SwrCodec, SwrEntryTiming } from './types.ts'
 
 export interface WriteSpec<V = unknown> {
-  readonly key: string
-  readonly value: V
-  readonly ttl: number
-  readonly stale: number
-  readonly codec?: SwrCodec<any>
+  key: string
+  value: V
+  ttl: number
+  stale: number
+  codec?: SwrCodec<any>
 }
 
 export type CommitPlan<T> = (
-  | { readonly kind: 'no-cache'; readonly value: T }
+  | { kind: 'no-cache'; value: T }
   | {
-      readonly kind: 'write'
-      readonly primary: Omit<WriteSpec<T>, 'key' | 'codec'>
-      readonly secondary?: readonly WriteSpec[]
+      kind: 'write'
+      primary: Omit<WriteSpec<T>, 'key' | 'codec'>
+      secondary?: readonly WriteSpec[]
     }
 ) & {
   // A multi-page fetch returns a different slice from the page it locks.
-  readonly responseOverride?: T
+  responseOverride?: T
 }
 
 export type PreparedWrite<V = unknown> = RedisWriteEntry &
-  MemoryWrite & { readonly timing: SwrEntryTiming; readonly value: V }
+  MemoryWrite & { timing: SwrEntryTiming; value: V }
 
 export function createEntries<T>(
   keys: RedisKeys,
@@ -44,7 +44,7 @@ export function createEntries<T>(
   emit?: Emit,
 ) {
   function decode(
-    req: { readonly key: string; readonly signal?: AbortSignal; readonly useMemory: boolean },
+    req: { key: string; signal?: AbortSignal; useMemory: boolean },
     buf: Buffer | null,
     accept: Accept,
   ) {

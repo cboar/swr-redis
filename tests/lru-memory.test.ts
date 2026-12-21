@@ -11,7 +11,7 @@ const envelope = <T>(value: T): Envelope<T> => ({
   timing: { cachedAtMs: 1000, freshUntilMs: 11_000, expiresAtMs: 31_000 },
 })
 
-function write(memory: LruMemory, key: string, stored: Envelope<unknown>): void {
+function write(memory: LruMemory, key: string, stored: Envelope<unknown>) {
   memory.settle(memory.beginWrite({ key, envelope: stored }), 'populate')
 }
 

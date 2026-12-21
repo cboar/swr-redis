@@ -6,7 +6,7 @@ import { disabledMemory, LruMemory, type MemoryStore } from './memory.ts'
 import { resolveClientOptions, type ResolvedClientOptions } from './options.ts'
 import { toRedisAdapter, type RedisAdapter } from './redis.ts'
 import { unlinkEntry } from './store.ts'
-import type { SwrCache, SwrCacheOptions, SwrClient, SwrClientOptions } from './types.ts'
+import type { SwrCacheOptions, SwrClient, SwrClientOptions } from './types.ts'
 
 export function createSwrClient(options: SwrClientOptions): SwrClient {
   const { redis, ...rest } = options
@@ -35,9 +35,7 @@ export function wireClient(redis: RedisAdapter, options: Omit<SwrClientOptions, 
   })
 
   const swr: SwrClient = {
-    cache<T = unknown, Context = void>(
-      cacheOptions: SwrCacheOptions<T, Context>,
-    ): SwrCache<T, Context> {
+    cache<T = unknown, Context = void>(cacheOptions: SwrCacheOptions<T, Context>) {
       return createCache(internals, cacheOptions)
     },
 
@@ -53,12 +51,12 @@ export function wireClient(redis: RedisAdapter, options: Omit<SwrClientOptions, 
 }
 
 interface ClientInternalsInit {
-  readonly redis: RedisAdapter
-  readonly keys: RedisKeys
-  readonly memory: MemoryStore
-  readonly options: ResolvedClientOptions
-  readonly emit?: Emit
-  readonly waitUntil?: (promise: Promise<unknown>) => void
+  redis: RedisAdapter
+  keys: RedisKeys
+  memory: MemoryStore
+  options: ResolvedClientOptions
+  emit?: Emit
+  waitUntil?: (promise: Promise<unknown>) => void
 }
 
 export type ClientInternals = ReturnType<typeof createClientInternals>

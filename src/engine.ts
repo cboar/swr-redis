@@ -17,22 +17,22 @@ import type { SwrEntryTiming, SwrEvent, SwrGetOptions, SwrGetResult } from './ty
 
 // A stale result uses the caller's own read. A polled result can also be past freshness.
 export type ResolveResult<T> =
-  | { readonly kind: 'stale'; readonly envelope: Envelope<T> }
-  | { readonly kind: 'polled'; readonly envelope: Envelope<T> }
-  | { readonly kind: 'fetch'; readonly value: T; readonly timing?: SwrEntryTiming }
-  | { readonly kind: 'direct'; readonly value: T }
+  | { kind: 'stale'; envelope: Envelope<T> }
+  | { kind: 'polled'; envelope: Envelope<T> }
+  | { kind: 'fetch'; value: T; timing?: SwrEntryTiming }
+  | { kind: 'direct'; value: T }
 
 export interface Loader<T> {
   // A loader can fetch a whole window even when it locks just one page.
-  readonly directFetchKey?: string
-  readonly fetchForCommit: (signal: AbortSignal) => Promise<CommitPlan<T>>
-  readonly fetchDirect: (signal: AbortSignal) => Promise<T>
+  directFetchKey?: string
+  fetchForCommit: (signal: AbortSignal) => Promise<CommitPlan<T>>
+  fetchDirect: (signal: AbortSignal) => Promise<T>
 }
 
 export interface GetOutcome<R> {
-  readonly result: R
-  readonly source: SwrGetResult<unknown>['source']
-  readonly stale: boolean
+  result: R
+  source: SwrGetResult<unknown>['source']
+  stale: boolean
 }
 
 type FetchTrigger = Extract<SwrEvent, { type: 'fetch' }>['trigger']

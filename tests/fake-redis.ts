@@ -55,22 +55,22 @@ export class FakeRedis {
   private readonly store = new Map<string, KeyEntry>()
   private currentTime: number | null = null
   // Count public commands only; script-internal operations are not commands.
-  public evalCallCount = 0
-  public setCallCount = 0
+  evalCallCount = 0
+  setCallCount = 0
 
   constructor(initialTime?: number) {
     if (initialTime !== undefined) this.currentTime = initialTime
   }
 
-  public getTime(): number {
+  getTime() {
     return this.currentTime !== null ? this.currentTime : realNow()
   }
 
-  public setTime(time: number): void {
+  setTime(time: number) {
     this.currentTime = time
   }
 
-  public advanceTime(ms: number): void {
+  advanceTime(ms: number) {
     if (this.currentTime === null) this.currentTime = realNow()
     this.currentTime += ms
   }
@@ -129,7 +129,7 @@ export class FakeRedis {
     return this.storeValue(key, value, ...args)
   }
 
-  private removeKeys(...keys: string[]): number {
+  private removeKeys(...keys: string[]) {
     let count = 0
     for (const key of keys) {
       if (this.store.delete(key)) count++
@@ -147,7 +147,7 @@ export class FakeRedis {
     return !entry ? -2 : entry.expiresAt === null ? -1 : entry.expiresAt - this.getTime()
   }
 
-  private expireKey(key: string, ms: number): number {
+  private expireKey(key: string, ms: number) {
     const entry = this.cleanExpired(key)
     if (!entry) return 0
     entry.expiresAt = this.getTime() + Number(ms)

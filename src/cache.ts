@@ -114,7 +114,7 @@ export function createCache<T = unknown, Context = void>(
     context: Context,
     key: string,
     value: T,
-    override?: { readonly ttl?: number; readonly stale?: number },
+    override?: { ttl?: number; stale?: number },
   ) {
     const { ttl, stale } = options
     const entryTtl =

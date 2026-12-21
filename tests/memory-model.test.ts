@@ -113,9 +113,9 @@ async function runOnce(
   order: Order,
   faults: Faults,
   stats: Stats,
-): Promise<string | undefined> {
+) {
   const rand = splitmix32(seed)
-  const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)]!
+  const pick = <T>(xs: readonly T[]) => xs[Math.floor(rand() * xs.length)]!
   const fake = createFakeRedis(START_MS)
   const dateNow = t.mock.method(Date, 'now', () => fake.getTime())
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
