@@ -13,7 +13,7 @@ export const DEFAULTS = {
   failureCooldown: 1,
   lockTtl: 3,
   pollInterval: 0.08,
-  compression: { level: 1, minBytes: 256 },
+  compression: { level: 2, minBytes: 2048 },
   valueMode: 'decoded',
   memory: { maxEntries: 1_000, maxTtl: Infinity },
 } as const
@@ -176,8 +176,8 @@ function validateEngineFields(layer: Omit<SwrSharedOptions, 'ttl' | 'stale'>) {
   )
   check(
     level,
-    (v) => Number.isInteger(v) && v >= 0 && v <= 9,
-    'compression.level must be an integer between 0 and 9',
+    (v) => Number.isInteger(v) && v >= 0 && v <= 19,
+    'compression.level must be an integer between 0 and 19',
   )
   check(
     minBytes,

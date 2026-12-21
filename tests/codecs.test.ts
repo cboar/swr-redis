@@ -281,7 +281,7 @@ test('a corrupt payload on a re-read stops a later outage from serving memory', 
   })
 })
 
-test('a payload that does not inflate is unreadable and not refetched', async (t) => {
+test('a payload that does not decompress is unreadable and not refetched', async (t) => {
   const { swr, peer, source, events } = setup(t)
   const now = Date.now()
   const buffer = encodeEnvelope(
@@ -289,12 +289,12 @@ test('a payload that does not inflate is unreadable and not refetched', async (t
     testCodec,
     false,
   )
-  // Marks the raw payload as deflated.
-  buffer[4] = 1
+  // Marks the raw payload as compressed.
+  buffer[4] = 2
   await peer.raw('k', buffer)
   const cache = swr.cache({ key: 'k', fetch: source() })
 
-  await assert.rejects(cache.get(), { code: 'Z_DATA_ERROR' })
+  await assert.rejects(cache.get(), { code: 'ZSTD_error_prefix_unknown' })
   assert.deepEqual(events.labels(), ['error:unreadable', 'get:failed'])
 })
 

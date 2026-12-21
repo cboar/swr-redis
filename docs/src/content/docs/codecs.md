@@ -80,10 +80,11 @@ const featureCounts = swr.cache({
 
 ## Compression
 
-By default, the cache compresses values of 256 bytes or more with zlib at
-level 1. Pass `compression: false` to turn it off, or `{ level, minBytes }` to
-tune it. `level` goes from 0 to 9, and 0 also turns it off. You can change
-compression settings without changing the key version.
+By default, the cache compresses values of 2048 bytes or more with Zstandard at
+level 2. Pass `compression: false` to turn it off, or `{ level, minBytes }` to
+tune it. `level` goes from 0 to 19, and 0 also turns it off. Higher levels make
+values smaller but take longer to compress. You can change compression settings
+without changing the key version.
 
 If the cache finds a value in an unknown format, it treats the value as missing
 and fetches a new one. It never serves that value as stale. If a value fails to

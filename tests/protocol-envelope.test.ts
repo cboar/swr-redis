@@ -22,22 +22,22 @@ test('the v1 header keeps every field at a fixed offset', () => {
   assert.deepEqual(decodeEnvelope(buffer), { value: 'hi', ...timing })
 })
 
-test('a large payload is deflated by default and round trips', () => {
-  const envelope = { value: 'a'.repeat(1000), ...timing }
+test('a large payload is compressed by default and round trips', () => {
+  const envelope = { value: 'a'.repeat(3000), ...timing }
   const buffer = encodeEnvelope(envelope)
 
-  assert.equal(buffer[4], 1)
+  assert.equal(buffer[4], 2)
   assert.ok(buffer.byteLength < 200)
   assert.deepEqual(decodeEnvelope(buffer), envelope)
 })
 
-test('a payload is deflated from exactly minBytes', () => {
+test('a payload is compressed from exactly minBytes', () => {
   const compression = (length: number) =>
     header(encodeEnvelope({ value: new Uint8Array(length), ...timing }, bytes, { minBytes: 100 }))!
       .compression
 
   assert.equal(compression(99), 0)
-  assert.equal(compression(100), 1)
+  assert.equal(compression(100), 2)
 })
 
 for (const { name, compression } of [
@@ -45,7 +45,7 @@ for (const { name, compression } of [
   { name: 'compression level 0', compression: { level: 0 } },
 ] as const) {
   test(`${name} stores a large payload raw`, () => {
-    const envelope = { value: 'a'.repeat(1000), ...timing }
+    const envelope = { value: 'a'.repeat(3000), ...timing }
     const buffer = encodeEnvelope(envelope, undefined, compression)
 
     assert.equal(header(buffer)!.compression, 0)
@@ -53,8 +53,23 @@ for (const { name, compression } of [
   })
 }
 
+test('a payload that compression would not shrink is stored raw', () => {
+  const value = Uint8Array.from({ length: 100 }, (_, i) => i)
+  const buffer = encodeEnvelope({ value, ...timing }, bytes, { minBytes: 0 })
+
+  assert.equal(header(buffer)!.compression, 0)
+  assert.deepEqual([...decodeEnvelope(buffer, bytes).value], [...value])
+})
+
+test('a compressed payload with a flipped bit does not decode', () => {
+  const buffer = encodeEnvelope({ value: 'a'.repeat(3000), ...timing })
+  buffer[buffer.byteLength - 1]! ^= 1
+
+  assert.throws(() => decodeEnvelope(buffer), { code: 'ZSTD_error_checksum_wrong' })
+})
+
 test('readers skip ignorable flags, reserved bytes and a longer header', () => {
-  for (const value of ['hi', 'a'.repeat(1000)]) {
+  for (const value of ['hi', 'a'.repeat(3000)]) {
     const base = encodeEnvelope({ value, ...timing })
     const extended = Buffer.concat([
       base.subarray(0, ENVELOPE_HEADER_SIZE),

@@ -68,7 +68,7 @@ const INVALID_OPTION_CASES = [
     options: { pollInterval },
     expectedFragment: 'pollInterval',
   })),
-  ...([-1, 10, 1.5, NaN, Infinity] as const).map((level) => ({
+  ...([-1, 20, 1.5, NaN, Infinity] as const).map((level) => ({
     label: `compression.level=${String(level)}`,
     options: { compression: { level } },
     expectedFragment: 'compression.level',
@@ -269,7 +269,7 @@ test('boundary values are accepted on the client and on a cache', () => {
       compression: { level: 0, minBytes: 0 },
     },
     {
-      compression: { level: 9, minBytes: Number.MAX_SAFE_INTEGER },
+      compression: { level: 19, minBytes: Number.MAX_SAFE_INTEGER },
       pollInterval: MAX_TIMER_MS / 1000,
       lockTtl: MAX_TIMER_MS / 1000,
       fetchTimeout: MAX_TIMER_MS / 1000,

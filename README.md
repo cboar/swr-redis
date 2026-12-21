@@ -26,7 +26,7 @@ Stale-while-revalidate Redis cache for Node.js and TypeScript. Works with ioredi
 npm install swr-redis redis msgpackr
 ```
 
-The package is ESM-only and requires Node.js 22 or later. It works with `redis` (node-redis) or `ioredis`, on Standalone, Sentinel, and Cluster. Install `msgpackr` only if you use `msgpackrCodec()`.
+The package is ESM-only and requires Node.js 22.15 or later. It works with `redis` (node-redis) or `ioredis`, on Standalone, Sentinel, and Cluster. Install `msgpackr` only if you use `msgpackrCodec()`.
 
 ## Quick start
 
