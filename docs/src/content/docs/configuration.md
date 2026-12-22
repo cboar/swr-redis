@@ -29,7 +29,7 @@ All durations are in seconds.
 | `failureStrategy` | Client, cache | `'availability'` | Decides what a call does when Redis fails. See [failure strategies](/swr-redis/stale-and-failures/#failure-strategies). |
 | `isFatal` | Client, cache | | Decides which fetch errors are thrown instead of serving a stale value. Return `true` for a [fatal fetch error](/swr-redis/stale-and-failures/#mark-fatal-fetch-errors). |
 | `prefix` | Client | `'default'` | Starts every Redis key on this client, so apps and environments don't share keys. |
-| `compression` | Client, cache | `{ level: 1, minBytes: 256 }` | Compresses large values with zlib. See [compression](/swr-redis/codecs/#compression). |
+| `compression` | Client, cache | `{ level: 2, minBytes: 2048 }` | Compresses large values with Zstandard. See [compression](/swr-redis/codecs/#compression). |
 | `failureCooldown` | Client, cache | `1` | Pauses fetching a key after a fetch fails or times out. Pass `0` to disable it. |
 | `valueMode` | Client | `'decoded'` | Decides whether a fetched value is returned as Redis would return it or as `fetch` returned it. |
 | `lockTtl` | Client, cache | `3` | Sets how soon another caller can take over a key after the fetching process crashes. |

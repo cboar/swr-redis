@@ -19,26 +19,24 @@ const FORMAT_VERSION = 1
 // Flag bits 0-3 must be understood; none are defined yet.
 const MUST_UNDERSTAND_FLAGS = 0x0f
 const COMPRESSION_NONE = 0
-const COMPRESSION_DEFLATE = 1
+// 1 was zlib DEFLATE in earlier releases, so it can't be reused.
+const COMPRESSION_ZSTD = 2
 
-// Accepts a full entry or just its header. Returns undefined for a format this reader doesn't
-// understand.
-export function readEnvelopeHeader(buffer: Uint8Array) {
+// Deadline patches only need a known header layout, even if the payload uses newer compression.
+function parseEnvelopeHeader(buffer: Uint8Array) {
   if (buffer.byteLength < ENVELOPE_HEADER_SIZE) return undefined
   const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength)
   const headerLength = view.getUint16(2)
-  const compression = view.getUint8(4)
   if (
     view.getUint8(0) !== FORMAT_VERSION ||
     (view.getUint8(1) & MUST_UNDERSTAND_FLAGS) !== 0 ||
-    headerLength < ENVELOPE_HEADER_SIZE ||
-    (compression !== COMPRESSION_NONE && compression !== COMPRESSION_DEFLATE)
+    headerLength < ENVELOPE_HEADER_SIZE
   ) {
     return undefined
   }
   return {
     headerLength,
-    deflated: compression === COMPRESSION_DEFLATE,
+    compression: view.getUint8(4),
     // Freeze once so callers cannot mutate shared deadlines.
     timing: Object.freeze({
       cachedAtMs: view.getFloat64(24),
@@ -46,6 +44,15 @@ export function readEnvelopeHeader(buffer: Uint8Array) {
       expiresAtMs: view.getFloat64(16),
     }),
   }
+}
+
+// Waiters and full reads must agree on which payloads this reader can decode.
+export function readEnvelopeHeader(buffer: Uint8Array) {
+  const header = parseEnvelopeHeader(buffer)
+  if (!header) return undefined
+  const { compression } = header
+  if (compression !== COMPRESSION_NONE && compression !== COMPRESSION_ZSTD) return undefined
+  return header
 }
 
 export function isAcceptable(timing: SwrEntryTiming, accept: Accept, now: number) {
@@ -59,7 +66,7 @@ export function isUsable<T>(entry: Envelope<T> | undefined): entry is Envelope<T
 // Builds a header that ends freshness at `now` and keeps the entry's stale time, with the matching
 // Redis TTL. Returns undefined if the entry is already stale, or an empty header to remove it.
 export function staleHeader(bytes: Buffer, now: number) {
-  const header = readEnvelopeHeader(bytes)
+  const header = parseEnvelopeHeader(bytes)
   if (header && now >= header.timing.freshUntilMs) return undefined
   // An unknown format can't be patched, so it is removed like an entry with no stale time.
   const staleMs = header ? header.timing.expiresAtMs - header.timing.freshUntilMs : 0
@@ -77,14 +84,18 @@ export function encodeEnvelope<T>(
   compression: ResolvedCompression,
 ) {
   const payload = codec.encode(value)
-  const deflated = compression.level > 0 && payload.byteLength >= compression.minBytes
-  const body = deflated ? zlib.deflateSync(payload, { level: compression.level }) : payload
+  const compressed =
+    compression.level > 0 && payload.byteLength >= compression.minBytes
+      ? compress(payload, compression.level)
+      : payload
+  const smaller = compressed.byteLength < payload.byteLength
+  const body = smaller ? compressed : payload
 
   const out = Buffer.allocUnsafe(ENVELOPE_HEADER_SIZE + body.byteLength)
   out[0] = FORMAT_VERSION
   out[1] = 0
   out.writeUInt16BE(ENVELOPE_HEADER_SIZE, 2)
-  out[4] = deflated ? COMPRESSION_DEFLATE : COMPRESSION_NONE
+  out[4] = smaller ? COMPRESSION_ZSTD : COMPRESSION_NONE
   out.fill(0, 5, 8)
   out.writeDoubleBE(timing.freshUntilMs, 8)
   out.writeDoubleBE(timing.expiresAtMs, 16)
@@ -93,9 +104,19 @@ export function encodeEnvelope<T>(
   return { buffer: out, payload }
 }
 
+function compress(payload: Uint8Array, level: number) {
+  return zlib.zstdCompressSync(payload, {
+    params: {
+      [zlib.constants.ZSTD_c_compressionLevel]: level,
+      // Without a checksum, a corrupt payload can decompress into a wrong value.
+      [zlib.constants.ZSTD_c_checksumFlag]: 1,
+    },
+  })
+}
+
 export function readEnvelopePayload(buffer: Uint8Array, header: EnvelopeHeader) {
   const payload = buffer.subarray(header.headerLength)
-  return header.deflated ? zlib.inflateSync(payload) : payload
+  return header.compression === COMPRESSION_ZSTD ? zlib.zstdDecompressSync(payload) : payload
 }
 
 // Copy a view that shares a much larger ArrayBuffer (Node's Buffer pool, a Redis reply, or a

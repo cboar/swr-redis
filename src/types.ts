@@ -70,16 +70,16 @@ export interface SwrSharedOptions {
    */
   failureCooldown?: number
   /**
-   * How values are compressed with zlib before they are stored in Redis. By default, values of at
-   * least 256 bytes are compressed at level 1. Pass `false` to turn compression off, or an object
-   * to change `level` or `minBytes`.
+   * How values are compressed with Zstandard before they are stored in Redis. By default, values of
+   * at least 2048 bytes are compressed at level 2. Pass `false` to turn compression off, or an
+   * object to change `level` or `minBytes`.
    */
   compression?:
     | boolean
     | {
-        /** The zlib level, from `0` (none) to `9` (smallest). Default: `1`. */
+        /** The Zstandard level, from `0` (none) to `19` (smallest). Default: `2`. */
         level?: number
-        /** Values smaller than this many encoded bytes stay uncompressed. Default: `256`. */
+        /** Values smaller than this many encoded bytes stay uncompressed. Default: `2048`. */
         minBytes?: number
       }
   /**

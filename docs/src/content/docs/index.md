@@ -20,7 +20,7 @@ and the rest wait for its result.
 npm install swr-redis redis msgpackr
 ```
 
-The package is ESM-only and requires Node.js 22 or later. It works with
+The package is ESM-only and requires Node.js 22.15 or later. It works with
 `redis` (node-redis) or `ioredis`, on Standalone, Sentinel, and Cluster.
 Install `msgpackr` only if you use `msgpackrCodec()`. See
 [codecs](/swr-redis/codecs/) for the alternatives.
