@@ -149,9 +149,9 @@ export function isCooldownMarker(value: Buffer) {
 }
 
 export interface RedisWriteEntry {
-  readonly dataKey: string
-  readonly buffer: Buffer
-  readonly ttlMs: number
+  dataKey: string
+  buffer: Buffer
+  ttlMs: number
 }
 
 export class RedisLock {

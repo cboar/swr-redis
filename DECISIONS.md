@@ -36,6 +36,8 @@ acknowledged. Releases run in the background: a late one is harmless and a lost
 one only delays other callers by up to `lockTtl`, like a crashed fetcher.
 Renewals extend by the full `lockTtl` without capping at `fetchTimeout`, so the
 lock is still held when a timed-out fetch swaps it for the cooldown marker.
+Renewal starts with the refresh rather than at acquisition, so a lock that is
+granted but never used expires after `lockTtl`, like a crashed fetcher's.
 
 `set` and `invalidate` clear the lock, and commits and cooldown swaps check
 ownership, so a fetch already in flight can't commit older data or leave a

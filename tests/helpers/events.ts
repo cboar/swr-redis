@@ -2,7 +2,7 @@ import type { SwrEvent } from '../../src/index.ts'
 
 // Compact labels such as `get:redis:stale`, `fetch:miss:ok`, or `error:redis`, so assertions
 // don't depend on durations or on fields added later.
-export function eventLabel(event: SwrEvent): string {
+export function eventLabel(event: SwrEvent) {
   switch (event.type) {
     case 'get':
       return event.ok ? `get:${event.source}${event.stale ? ':stale' : ''}` : 'get:failed'

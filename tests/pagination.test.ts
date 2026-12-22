@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { jsonCodec } from '../src/codecs/json.ts'
-import { SwrNoCache, SwrRedisError, SwrValidationError, type SwrClient } from '../src/index.ts'
+import { SwrNoCache, SwrRedisError, type SwrClient } from '../src/index.ts'
 import {
   createSwrPaginatedCache,
   type SwrPageRange,
@@ -145,6 +145,27 @@ test('a stale callback alone gets the client ttl', async (t) => {
   assert.deepEqual(await peer.read(pageKey(0)), { items: [0, 1] })
   await tick(5_000)
   assert.equal(await peer.read(pageKey(0)), null)
+})
+
+test('a client stale callback gets the query, anchor page key and fetched items', async (t) => {
+  const inputs: unknown[] = []
+  const { swr, peer } = setup(t, {
+    ttl: 5,
+    stale: (input) => {
+      inputs.push(input)
+      return 0
+    },
+  })
+  const cache = createSwrPaginatedCache(swr, {
+    key: (category: string) => category,
+    pageSize: 2,
+    fetch: async (_category, { offset, limit }) => seq(offset, offset + limit),
+  })
+
+  await peer.fresh(pageKey(0), { items: [0, 1] })
+
+  await cache.get('items', { offset: 0, limit: 4 })
+  assert.deepEqual(inputs, [{ context: 'items', key: pageKey(1), value: seq(0, 4), ttl: 5 }])
 })
 
 test('a stale page is refreshed with a fetch from the window first page', async (t) => {
@@ -305,6 +326,19 @@ test('a fetch wrapped in SwrNoCache serves the window and writes no page', async
   })
 
   assert.deepEqual(await cache.get(undefined, { offset: 0, limit: 4 }), seq(0, 4))
+  assert.equal(await peer.read(pageKey(0)), null)
+  assert.equal(await peer.read(pageKey(1)), null)
+})
+
+test('an unreadable anchor fails the fetch outside the requested slice', async (t) => {
+  const codec = jsonCodec({
+    reviver: (key, value) => (key === 'id' ? BigInt(value as string) : value),
+  })
+  const { swr, peer, events } = setup(t, { codec })
+  const cache = items(swr, async () => [{ id: 'bad' }, { id: '2' }, { id: '3' }, { id: '4' }])
+
+  await assert.rejects(cache.get(undefined, { offset: 1, limit: 3 }), SyntaxError)
+  assert.deepEqual(events.labels(), ['fetch:miss:failed', 'get:failed'])
   assert.equal(await peer.read(pageKey(0)), null)
   assert.equal(await peer.read(pageKey(1)), null)
 })

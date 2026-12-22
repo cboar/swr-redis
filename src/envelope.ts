@@ -5,8 +5,8 @@ import type { SwrCodec, SwrEntryTiming } from './types.ts'
 export type Accept = 'fresh' | 'usable'
 
 export interface Envelope<T> {
-  readonly value: T
-  readonly timing: SwrEntryTiming
+  value: T
+  timing: SwrEntryTiming
 }
 
 type EnvelopeHeader = NonNullable<ReturnType<typeof readEnvelopeHeader>>
@@ -52,6 +52,10 @@ export function isAcceptable(timing: SwrEntryTiming, accept: Accept, now: number
   return now < (accept === 'fresh' ? timing.freshUntilMs : timing.expiresAtMs)
 }
 
+export function isUsable<T>(entry: Envelope<T> | undefined): entry is Envelope<T> {
+  return entry !== undefined && Date.now() < entry.timing.expiresAtMs
+}
+
 // Builds a header that ends freshness at `now` and keeps the entry's stale time, with the matching
 // Redis TTL. Returns undefined if the entry is already stale, or an empty header to remove it.
 export function staleHeader(bytes: Buffer, now: number) {
@@ -92,4 +96,10 @@ export function encodeEnvelope<T>(
 export function readEnvelopePayload(buffer: Uint8Array, header: EnvelopeHeader) {
   const payload = buffer.subarray(header.headerLength)
   return header.deflated ? zlib.inflateSync(payload) : payload
+}
+
+// Copy a view that shares a much larger ArrayBuffer (Node's Buffer pool, a Redis reply, or a
+// reused codec buffer) so memory entries don't keep it alive. Buffer#slice doesn't copy.
+export function ownBytes(payload: Uint8Array) {
+  return payload.byteLength * 2 < payload.buffer.byteLength ? new Uint8Array(payload) : payload
 }

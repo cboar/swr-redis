@@ -1,11 +1,12 @@
-import { SwrCacheImpl } from './cache.ts'
+import { createCache } from './cache.ts'
 import { SwrValidationError } from './errors.ts'
 import { createEventEmitter, reportRedisFailure, type Emit } from './events.ts'
 import { createRedisKeys, requireNonEmpty, type RedisKeys } from './keys.ts'
 import { disabledMemory, LruMemory, type MemoryStore } from './memory.ts'
 import { resolveClientOptions, type ResolvedClientOptions } from './options.ts'
 import { toRedisAdapter, type RedisAdapter } from './redis.ts'
-import type { SwrCache, SwrCacheOptions, SwrClient, SwrClientOptions } from './types.ts'
+import { unlinkEntry } from './store.ts'
+import type { SwrCacheOptions, SwrClient, SwrClientOptions } from './types.ts'
 
 export function createSwrClient(options: SwrClientOptions): SwrClient {
   const { redis, ...rest } = options
@@ -34,20 +35,8 @@ export function wireClient(redis: RedisAdapter, options: Omit<SwrClientOptions, 
   })
 
   const swr: SwrClient = {
-    cache<T = unknown, Context = void>(
-      cacheOptions: SwrCacheOptions<T, Context>,
-    ): SwrCache<T, Context> {
-      const impl = new SwrCacheImpl<T, Context>(internals, cacheOptions)
-      return {
-        get: impl.get.bind(impl),
-        getWithMeta: impl.getWithMeta.bind(impl),
-        set: impl.set.bind(impl),
-        invalidate: impl.invalidate.bind(impl),
-        peek: impl.peek.bind(impl),
-        refresh: impl.refresh.bind(impl),
-        markStale: impl.markStale.bind(impl),
-        key: impl.key.bind(impl),
-      }
+    cache<T = unknown, Context = void>(cacheOptions: SwrCacheOptions<T, Context>) {
+      return createCache(internals, cacheOptions)
     },
 
     async invalidateKeys(keys) {
@@ -62,18 +51,17 @@ export function wireClient(redis: RedisAdapter, options: Omit<SwrClientOptions, 
 }
 
 interface ClientInternalsInit {
-  readonly redis: RedisAdapter
-  readonly keys: RedisKeys
-  readonly memory: MemoryStore
-  readonly options: ResolvedClientOptions
-  readonly emit?: Emit
-  readonly waitUntil?: (promise: Promise<unknown>) => void
+  redis: RedisAdapter
+  keys: RedisKeys
+  memory: MemoryStore
+  options: ResolvedClientOptions
+  emit?: Emit
+  waitUntil?: (promise: Promise<unknown>) => void
 }
 
 export type ClientInternals = ReturnType<typeof createClientInternals>
 
 export function createClientInternals(init: ClientInternalsInit) {
-  const { redis, keys: redisKeys, memory } = init
   const inflight = new Set<Promise<unknown>>()
 
   return {
@@ -98,16 +86,7 @@ export function createClientInternals(init: ClientInternalsInit) {
       emit = init.emit,
     ) {
       // One UNLINK per key, since Cluster rejects keys from different slots in one command.
-      const results = await Promise.allSettled(
-        keys.map(async (key) => {
-          const pending = memory.beginWrite({ key })
-          try {
-            await redis.unlink([redisKeys.data(key), redisKeys.lock(key)])
-          } finally {
-            memory.settle(pending, 'evict')
-          }
-        }),
-      )
+      const results = await Promise.allSettled(keys.map((key) => unlinkEntry(init, key)))
       const failures = results.flatMap((result, i) =>
         result.status === 'rejected' ? [{ key: keys[i]!, err: result.reason as unknown }] : [],
       )

@@ -5,7 +5,7 @@ import { SCRIPTS } from '../../src/lock.ts'
  * Tests use it to release a fetch only once concurrent callers are polling. Takes a real client
  * after a cache client was created on it, since ioredis defines script methods then.
  */
-export function busyAcquires(redis: object, count = 1): Promise<void> {
+export function busyAcquires(redis: object, count = 1) {
   const busy = Promise.withResolvers<void>()
   let seen = 0
   const observe = <R>(reply: R) => {

@@ -3,11 +3,9 @@ import { SwrTimeoutError } from './errors.ts'
 import { POLL_JITTER } from './options.ts'
 
 export type FetchFailure =
-  | { readonly status: 'rejected'; readonly err: unknown }
-  | { readonly status: 'timeout'; readonly err: SwrTimeoutError }
+  { status: 'rejected'; err: unknown } | { status: 'timeout'; err: SwrTimeoutError }
 
-export type BoundedFetchResult<R> =
-  { readonly status: 'resolved'; readonly value: R } | FetchFailure
+export type BoundedFetchResult<R> = { status: 'resolved'; value: R } | FetchFailure
 
 export type BoundedFetch<R> = ReturnType<typeof startBoundedFetch<R>>
 

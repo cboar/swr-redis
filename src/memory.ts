@@ -14,8 +14,8 @@ export interface MemoryWrite {
 }
 
 export type PendingWrite = MemoryWrite & {
-  readonly version: number
-  readonly confirmedAtMs: number
+  version: number
+  confirmedAtMs: number
 }
 
 type SettleOutcome = 'populate' | 'evict'
